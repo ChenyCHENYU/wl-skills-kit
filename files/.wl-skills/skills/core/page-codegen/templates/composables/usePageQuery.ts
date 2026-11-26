@@ -73,6 +73,10 @@ export const usePageQuery = <Row, Query extends Record<string, unknown>>(
     }
     const currentSequence = ++sequence;
     const params = { ...query.value, ...options.fixedQuery?.() };
+    // 日期区间和多选项按提交时的数组取值，避免异步校验后发送另一组条件。
+    for (const [key, value] of Object.entries(params)) {
+      if (Array.isArray(value)) Object.assign(params, { [key]: [...value] });
+    }
     try {
       if (options.beforeSelect && !(await options.beforeSelect(params))) return;
       // 异步校验期间发生了新查询或清空时，旧查询不得继续请求。

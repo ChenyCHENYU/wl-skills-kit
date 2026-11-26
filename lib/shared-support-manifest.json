@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "source": "conformance/support",
-  "sourceRevision": "sha256:1b992767626f4d9d2bcc685daf34105998e10461c4953737dd99a63bfc7f26d3",
+  "sourceRevision": "sha256:b6a014ff38cc78fa2634ec842c7bc6e565ea869a7498c84a8b4a7d533678ef2d",
   "contracts": {
     "protocol": 1,
     "resultCore": 1,
@@ -41,7 +41,7 @@
   },
   "distributionSources": {
     "shared-jsonc.cjs": "d14a867820a6125cd4260a9df201741753dd9270672c34d6fafddb136e0b79a5",
-    "vendor/jsonc-parser/LICENSE.md": "c3a24c02d678e5f0711623dcf3ab3f243b273c2633f638a1fa8e35fb7c7f8e4d",
+    "vendor/jsonc-parser/LICENSE.md": "d0e26984080b12c7830983ef4de2ec522e1aa94047f2753347953b278e9c66e0",
     "vendor/jsonc-parser/main.js": "6dc132e2e792a9616688ff93d10dd671c1fbcfa3301d76bff3e81193d049337d",
     "vendor/jsonc-parser/package.json": "81747147ae969bd9386a096d1fad222dbea8e203eb17f02d671eb0f97cab4d25",
     "vendor/jsonc-parser/impl/edit.js": "9ecd115039cf7a478f223e4a9649170c7f5e8fd8016df1b267723b57553f9483",

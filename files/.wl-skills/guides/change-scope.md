@@ -49,6 +49,24 @@ wl-skills validate src/views --run-id <id> --page-verifier scripts/check-query-p
 
 统一协议/harness 通过 `task` 的 `context.pageScope` 传范围清单路径；复用原有 `context` 扩展，不增加新的执行器参数。协议 `execute(validate)` 只做原静态检查，功能仍待验证；需要主动运行功能脚本时使用上述 CLI/MCP 显式参数，不因协议调用静默执行项目脚本。
 
+共享样式、表格或查询交互批量整改时，按每页的真实功能写 `expectation`。例如“无溢出时无外层横滚，窄窗口下表格可横滚至末列，工具栏位置稳定”，或者“默认区间首屏只请求一次，重置能查询，失败保留旧结果”。分页、表格偏好恢复、选取弹窗焦点和应用宿主几何用项目既有浏览器测试核对；静态扫描结果仍单独记录。未接入实际宿主或测试环境时把相应断言保留为待验收。
+
+### 声明必须逐项回执的浏览器检查
+
+对于已经纳入逐页验收的布局与交互，可以为影响页增加可选 `browserChecks`。其中使用不重复的 kebab-case ID 标识项目已有浏览器用例；例如真实数据下无空滚条、窄视口能滚到末列、保留用户列宽分别使用各自 ID。
+
+```json
+{"path":"src/views/station","expectation":"可用宽度不足时，可横滚到最后一列","browserChecks":["table-reaches-last-column"]}
+```
+
+显式选用的 `page-verifier` 会在 stdin 的对应页面收到 `browserChecks`，应执行项目浏览器用例，或核对真实浏览器报告对应同一源码、范围和当前检查 ID，再映射为逐项结果。例如：
+
+```json
+{"pages":[{"path":"src/views/station","status":"passed","assertions":1,"browserChecks":[{"id":"table-reaches-last-column","status":"passed"}]}]}
+```
+
+声明后，`validate` 缺少当前有效结果时返回非零，`status` 标记相应检查待验收。已返回的结果若缺项、重复、包含未知 ID 或失败，也会阻断 `validate`。通用断言计数、静态检查和页面级 `passed` 不能替代逐项结果。同一源码、范围和脚本指纹的有效结果可按原流程复用；变更检查 ID 后，复用同 runId 重新 `task` 并执行验证。没有声明的页面沿用既有逐页结果格式。Kit 核对声明与回执的对应关系，实际浏览器执行及断言内容由项目测试和适配脚本负责。
+
 ## 仅调整菜单顺序
 
 先定位菜单的真实数据源；页面注册表（如 `vite/plugins/shared/pages.ts`）不当然是菜单数据。仅排序不授权改页面目录、注册分组、组件路径、路由、权限或接口。应保留项目现有分组和路径。

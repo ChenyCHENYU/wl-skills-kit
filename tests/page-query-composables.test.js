@@ -83,6 +83,26 @@ describe("可移植的分页查询组合函数", () => {
     expect(pending).toHaveLength(0);
   });
 
+  it("异步校验与请求使用提交时的日期区间，继续编辑不会改写本次查询", async () => {
+    let finish;
+    const { list, pending } = createList({
+      initialQuery: () => ({ period: ["2026-11-24", "2026-11-24"] }),
+      beforeSelect: (query) => {
+        expect(query.period).toEqual(["2026-11-24", "2026-11-24"]);
+        return new Promise((resolve) => { finish = resolve; });
+      },
+    });
+    const searching = list.search();
+    list.query.value.period[1] = "2026-11-26";
+    finish(true);
+    await Promise.resolve();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].query.period).toEqual(["2026-11-24", "2026-11-24"]);
+    expect(list.query.value.period).toEqual(["2026-11-24", "2026-11-26"]);
+    pending[0].resolve(response("查询结果"));
+    await searching;
+  });
+
   it("校验失败和校验异常均结束加载状态；异常交给调用方处理", async () => {
     let valid = true;
     const { list, pending, loading } = createList({ beforeSelect: async () => valid });

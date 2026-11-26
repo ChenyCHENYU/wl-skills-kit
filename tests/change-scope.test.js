@@ -58,6 +58,7 @@ describe("scope supervision through public CLI", () => {
     expect(partial.report.summary.changeScope.missing).toEqual(["src/views/batching"]);
     expect(status().pendingChecks).toContain("batch-page-coverage");
     const scanned = check();
+    expect(scanned.status).toBe(0);
     expect(scanned.report.summary.changeScope.missing).toEqual([]);
     expect(status().pendingChecks).toContain("batch-page-behavior");
     expect(status().validationStatus).not.toBe("passed");
@@ -67,6 +68,58 @@ describe("scope supervision through public CLI", () => {
       { path: "src/views/station", status: "passed", assertions: 3 }, { path: "src/views/batching", status: "passed", assertions: 3 },
     ]);
     expect(status().pendingChecks.filter(id => id.startsWith("batch-page"))).toEqual([]);
+  });
+  it("requires the named browser checks even after a successful static scan and generic page verifier", () => {
+    const { root, task, check, status } = fixture();
+    const scopeFile = "checks/pages.json";
+    const declaration = JSON.parse(fs.readFileSync(path.join(root, scopeFile), "utf8"));
+    declaration.affectedPages[0].browserChecks = ["table-no-false-scroll", "table-reaches-last-column"];
+    write(root, scopeFile, JSON.stringify(declaration));
+    expect(task(undefined, ["--page-scope", scopeFile]).status).toBe(0);
+    const staticOnly = check();
+    expect(staticOnly.status).toBe(1);
+    expect(staticOnly.report.summary.changeScope.behavior.status).toBe("skipped");
+    expect(status().pendingChecks).toContain("batch-page-behavior");
+    const generic = check("src/views", ["--page-verifier", "checks/verify.cjs"]);
+    expect(generic.status).toBe(1);
+    expect(generic.report.summary.changeScope.behavior.pages[0]).toMatchObject({
+      status: "failed", missingBrowserChecks: declaration.affectedPages[0].browserChecks,
+    });
+    expect(status().validationStatus).toBe("failed");
+    expect(check().report.summary.changeScope.behavior.status).toBe("failed");
+  });
+  it("checks each browser result independently and invalidates it when a named check is added", () => {
+    const { root, task, check, status } = fixture();
+    const scopeFile = "checks/pages.json";
+    const declaration = JSON.parse(fs.readFileSync(path.join(root, scopeFile), "utf8"));
+    declaration.affectedPages[0].browserChecks = ["table-no-false-scroll", "table-reaches-last-column"];
+    write(root, scopeFile, JSON.stringify(declaration));
+    expect(task(undefined, ["--page-scope", scopeFile]).status).toBe(0);
+    write(root, "checks/verify-browser.cjs", `const fs = require('node:fs');
+      const {pages} = JSON.parse(fs.readFileSync(0, 'utf8'));
+      const browserChecks = JSON.parse(fs.readFileSync('checks/browser-report.json', 'utf8'));
+      console.log(JSON.stringify({ pages: pages.map(page => ({path: page.path, status: 'passed', assertions: 3, ...(page.browserChecks ? {browserChecks} : {})})) }));`);
+    const verify = () => check("src/views", ["--page-verifier", "checks/verify-browser.cjs"]);
+    const first = { id: "table-no-false-scroll", status: "passed" };
+    const second = { id: "table-reaches-last-column", status: "passed" };
+    write(root, "checks/browser-report.json", JSON.stringify([first, first, second]));
+    expect(verify().status).toBe(1);
+    write(root, "checks/browser-report.json", JSON.stringify([first, { ...second, id: "table-unrelated-check" }]));
+    expect(verify().report.summary.changeScope.behavior.pages[0].browserCheckError).toContain("未知");
+    write(root, "checks/browser-report.json", JSON.stringify([first, { ...second, status: "failed" }]));
+    const failed = verify();
+    expect(failed.status).toBe(1);
+    const receipt = checks => checks.map(check => ({ path: "src/views/station", ...check }));
+    expect(failed.report.summary.changeScope.behavior.browserChecks).toEqual(receipt([first, { ...second, status: "failed" }]));
+    write(root, "checks/browser-report.json", JSON.stringify([first, second]));
+    expect(verify().status).toBe(0);
+    expect(status().changeScopeVerification.behavior.browserChecks).toEqual(receipt([first, second]));
+    expect(check().status).toBe(0);
+    declaration.affectedPages[0].browserChecks.push("table-restores-column-preferences");
+    write(root, scopeFile, JSON.stringify(declaration));
+    expect(task(undefined, ["--page-scope", scopeFile]).status).toBe(0);
+    expect(status().pendingChecks).toContain("batch-page-behavior");
+    expect(verify().report.summary.changeScope.behavior.pages[0].missingBrowserChecks).toEqual(["table-restores-column-preferences"]);
   });
   it("an actual failed assertion blocks, and changed shared component invalidates prior behavior", () => {
     const { root, task, check, status } = fixture();
