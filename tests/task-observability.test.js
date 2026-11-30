@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
+import integration from "../lib/task-integration.js";
 
 const packageRoot = path.resolve(import.meta.dirname, "..");
 const fixtures = [];
@@ -25,6 +26,33 @@ function page(root) {
 afterEach(() => fixtures.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
 
 describe("kit real task evidence", () => {
+  it("folds legacy validation alias and equivalent file scope into the current receipt without rewriting past records", () => {
+    const root = fixture();
+    const dir = page(root);
+    const runId = "alias-current-view";
+    const target = "src/views/Demo/index.vue";
+    const prior = integration.core.beginExecution(integration.taskOptions(root, { tool: "validate-page", targets: [target], runId }));
+    const failure = integration.core.finishExecution(prior, {
+      exitCode: 1, validationStatus: "failed", checkedFiles: [target],
+      checks: [{ id: "validate", status: "failed", reason: "Historical failure" }],
+    });
+    const oldReceipt = fs.readFileSync(path.join(root, failure.recordPath), "utf8");
+    fs.writeFileSync(path.join(dir, "index.vue"), "<template><div>Repaired</div></template>");
+
+    const check = run(root, ["validate", fs.realpathSync(dir), "--run-id", runId, "--json"]);
+    expect(check.status, check.stderr).toBe(0);
+    const status = () => JSON.parse(run(root, ["status", "--run-id", runId, "--json"]).stdout);
+    const repaired = status();
+    expect(repaired.stale).toBe(false);
+    expect(repaired.tools).toMatchObject([{ tool: "validate", targets: ["src/views/Demo"] }]);
+    expect(repaired.records).toContainEqual(expect.objectContaining({ tool: "validate-page", executionStatus: "failed" }));
+    expect(fs.readFileSync(path.join(root, failure.recordPath), "utf8")).toBe(oldReceipt);
+
+    const alias = run(root, ["validate-page", target, "--run-id", runId, "--json"]);
+    expect(alias.status, alias.stderr).toBe(0);
+    expect(status().tools).toMatchObject([{ tool: "validate", targets: ["src/views/Demo"], summary: { requestedTarget: target, invokedAs: "validate-page" } }]);
+  });
+
   it("uses only its installed canonical assets for a ready specialized decision", () => {
     const root = fixture();
     expect(run(root, ["init"]).status).toBe(0);

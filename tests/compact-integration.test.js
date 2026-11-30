@@ -97,6 +97,39 @@ test("a new manifest coexisting with an unconsumed legacy manifest leaves the le
   expect(fs.readFileSync(path.join(root, "team.md"), "utf8")).toBe(team);
 });
 
+test("expanded update retains locally modified guides and compact form tasks surface the project supplement", () => {
+  const root = fixture();
+  succeeded(run(root, "init", "--integration", "expanded"));
+  const changed = new Map([
+    [".wl-skills/standards/index.md", "# 生产域导航\n"],
+    [".wl-skills/skills/_pipeline.md", "# 生产域流程\n"],
+    [".wl-skills/standards/frontend-form-prompt.md", "# 本项目表单指南\n"],
+  ]);
+  for (const [file, content] of changed) put(root, file, content);
+  const current = path.join(root, currentManifest);
+  const old = JSON.parse(fs.readFileSync(current, "utf8"));
+  fs.writeFileSync(current, JSON.stringify({ ...old, version: "2.32.0" }));
+  const before = snapshot(root);
+  succeeded(run(root, "update", "--dry-run"));
+  expect(snapshot(root)).toEqual(before);
+  succeeded(run(root, "update"));
+  const updated = JSON.parse(fs.readFileSync(current, "utf8"));
+  for (const file of [...changed.keys()].slice(0, 2)) {
+    expect(updated.references[file]).toBe("project-owned");
+    expect(updated.files[file]).toBeUndefined();
+  }
+  succeeded(run(root, "update", "--integration", "compact"));
+  for (const [file, content] of changed) expect(fs.readFileSync(path.join(root, file), "utf8")).toBe(content);
+  expect(fs.existsSync(path.join(root, ".wl-skills/standards/11-form-validation.md"))).toBe(false);
+  put(root, "package.json", JSON.stringify({ dependencies: { vue: "3.5.0", "@agile-team/wl-skills-kit": old.version } }));
+  put(root, "src/views/form/index.vue", "<template><div /></template>");
+  const route = prompt => JSON.parse(run(root, "route", prompt, "--target", "src/views/form", "--json").stdout);
+  expect(route("给页面新增表单字段校验").resources).toContainEqual(expect.objectContaining({
+    resourceId: ".wl-skills/standards/frontend-form-prompt.md", sourceKind: "project-override", sha256: expect.any(String),
+  }));
+  expect(route("修复页面标题").resources.map(resource => resource.resourceId)).not.toContain(".wl-skills/standards/frontend-form-prompt.md");
+});
+
 test("failure at final manifest write rolls back migration files, configuration and ownership byte for byte", () => {
   const root = fixture();
   succeeded(run(root, "init", "--integration", "expanded", "--hosts", "all", "--mcp"));

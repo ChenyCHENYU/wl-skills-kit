@@ -147,10 +147,12 @@ function validationDisplayText(result, selected, remaining) {
 }
 
 function validationDisplayContent(result, selected, offset, limit, remaining, snapshot) {
+  const binding = result.checks?.find(check => check.id === "api-contract-binding");
   return {
     ok: result.ok, state: result.ok ? "valid" : "invalid", summary: displaySummary(result.summary),
     totalIssues: result.issues.length, offset, limit, truncated: remaining > 0, issues: selected,
     runId: result.runId, executionStatus: result.executionStatus, validationStatus: result.validationStatus,
+    ...(binding ? { checks: [binding] } : {}),
     receiptPath: result.receiptPath, displayOnly: true, snapshotAt: snapshot.snapshotAt,
     snapshotExpiresAt: snapshot.expiresAt || null,
     nextCursor: snapshot.id && remaining > 0 ? `${snapshot.id}:${offset + selected.length}` : null,

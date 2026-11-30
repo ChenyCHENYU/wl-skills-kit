@@ -640,7 +640,7 @@ const DESCRIPTORS = [
           description:
             "是否额外执行 vue-tsc/tsc --noEmit 类型检查（K14，体积较大，CI 场景开启）",
         },
-        pageVerifier: { type: "string", description: "显式选用的项目内JS逐页测试适配脚本；以Node无shell运行，30秒上限。stdin包含pages与源码指纹，stdout需为pages[{path,status,assertions}]。如清单指定browserChecks，该页还须回传browserChecks[{id,status}]，缺少当前有效结果会阻断验证。" },
+        pageVerifier: { type: "string", description: "显式选用的项目内 JS 逐页测试脚本，以 Node 无 Shell 运行，30 秒上限。stdin 包含 pages 与源码指纹，stdout 返回 pages[{path,status,assertions}]。范围清单的 verifierInputs 用于绑定项目内测试依赖，browserChecks 要求逐项回传有效结果，缺少当前结果会阻断验证。" },
         offset: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "旧问题列表起点，默认 0；每次仍校验，原快照续取使用 resultCursor" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "本次最多返回的问题数，默认 40" },
         resultCursor: { type: "string", pattern: "^[a-f0-9]{32}:[0-9]+$", description: "读取同进程原扫描快照，不重新扫描；使用 structuredContent.nextCursor" },

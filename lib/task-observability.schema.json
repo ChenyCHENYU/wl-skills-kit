@@ -477,6 +477,12 @@
             "additionalProperties": false
           }
         },
+        "pendingVerification": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "candidates": {
           "type": "array",
           "items": {

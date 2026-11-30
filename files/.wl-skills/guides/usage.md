@@ -14,6 +14,10 @@ pnpm exec wl-skills doctor-host --host codex --json
 
 `init` 默认 compact：具体 Skill、规范和模板保留在已安装包内，项目仅保存选中宿主的薄入口、配置和本包状态。通过任务返回的完整路径按需读取资源，不要求项目根出现整套 `.wl-skills/skills`。需要把参考资源落到项目时显式使用 `--integration expanded`。多宿主用 `--hosts codex,claude,zcode`；MCP 必须显式 `--mcp`，详见 [MCP 接入](mcp-setup.md)。
 
+已有项目更改过的 `.wl-skills/standards/index.md` 与 `.wl-skills/skills/_pipeline.md` 在升级时按项目文档保留。项目提供 `.wl-skills/standards/frontend-form-prompt.md` 时，命中表单与校验规范的任务会返回该文件及来源；compact 同样按需读取。
+
+页面显式数据集的 K9 绑定使用项目交付 Profile，核对契约资源基址及完整分页路径。自定义网关或分页结构应在 Profile 中声明对应的 `basePathPattern` 或 `operations.page.path`，独立扩展操作仍按各页契约管理。修改项目交付 Profile 会触发提交前对当前扫描范围的页面复验。
+
 `doctor-host` 只诊断静态入口、版本和配置，不能证明当前宿主已经加载、模型已读取 Skill 或 MCP 已连接。按工具返回的宿主提示核对技能列表与启用状态，再进行一次真实任务。
 
 ## 执行任务与验收

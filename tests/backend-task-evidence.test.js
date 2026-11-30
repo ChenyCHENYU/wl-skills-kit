@@ -89,6 +89,35 @@ describe("actual MCP dispatch records backend stages without external writes", (
     expect(status().tools[0].checks.find((check) => check.id === "backend-postverify").status).toBe("failed");
     expect(status().validationStatus).toBe("failed");
   });
+  it.each([
+    [true, { checked: true, passed: true }, 1, "passed"],
+    [false, { checked: true, passed: false }, 0, "failed"],
+    [false, { checked: false, passed: false }, 0, "unverified"],
+    [true, undefined, 0, "unverified"],
+  ])("records real order readback separately from writes and visibility: %s %j", async (ok, orderVerification, missingCount, expected) => {
+    const { status } = project("调整菜单顺序");
+    const input = { items: [{ id: "menu-1", orderNum: 2 }] };
+    await dispatch("wls_menu_upsert", { ok: true, state: "ready", mode: "preview", planHash: hash }, input);
+    const response = await dispatch("wls_menu_upsert", {
+      ok, state: ok ? "completed" : "partial", mode: "apply", planHash: hash,
+      results: [{ id: "menu-1", ok: true }], visibility: { checked: true, missingCount }, orderVerification,
+    }, { ...input, confirmApply: true, planHash: hash });
+    expect(response._meta.wlExecution.backend).toMatchObject({ preview: "passed", apply: "passed", postverify: expected });
+    const { checks } = status().tools[0];
+    expect(checks).toContainEqual(expect.objectContaining({ id: "backend-apply", status: "passed" }));
+    expect(checks).toContainEqual(expect.objectContaining({ id: "backend-postverify", status: expected }));
+  });
+  it("sort readback evidence cannot turn a failed individual write into a passed apply", async () => {
+    const { status } = project("调整菜单顺序");
+    const input = { items: [{ id: "menu-1", orderNum: 2 }] };
+    await dispatch("wls_menu_upsert", { ok: true, state: "ready", mode: "preview", planHash: hash }, input);
+    const response = await dispatch("wls_menu_upsert", {
+      ok: false, state: "partial", mode: "apply", planHash: hash, results: [{ id: "menu-1", ok: false }],
+      orderVerification: { checked: true, passed: true }, visibility: { checked: true, missingCount: 0 },
+    }, { ...input, confirmApply: true, planHash: hash });
+    expect(response._meta.wlExecution.backend).toMatchObject({ apply: "failed", postverify: "unverified" });
+    expect(status().tools[0].checks).toContainEqual(expect.objectContaining({ id: "backend-apply", status: "failed" }));
+  });
   it("query evidence cannot satisfy a write preview", async () => {
     const { status } = project("查询 5 个菜单");
     await dispatch("wls_menu_query", { ok: true, state: "completed", mode: "query", count: 0, items: [] });

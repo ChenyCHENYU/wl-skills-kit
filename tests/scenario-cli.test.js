@@ -155,6 +155,26 @@ describe("wl-skills scenario CLI", () => {
     // 语义投影一致（placeholder 属编译默认值，提取时会显式捕获，属预期增益）
     expect(extracted.query.map((q) => [q.name, q.label, q.type])).toEqual([["companyName", "公司名称", "input"]]);
     expect(extracted.operations.map((op) => op.action)).toEqual(["edit", "del"]);
+    expect(extracted.tableCid).toBe("cust-cli01");
+  });
+
+  it("用真实 CLI 升级、提取并逐字校验版本 2，同时拒绝旧产物和新版串用", () => {
+    const dir = "src/views/sale/customer-revision";
+    const input = "customer-revision.scenario.json";
+    const inputPath = path.join(tmpRoot, input);
+    const legacy = { ...fixtureDoc(), dir };
+    fs.writeFileSync(inputPath, JSON.stringify(legacy));
+    runCli(tmpRoot, ["scenario", "render", "--input", input, "--confirm"]);
+    expect(runCli(tmpRoot, ["scenario", "verify", "--input", input, "--page", dir])).toContain("零漂移");
+
+    fs.writeFileSync(inputPath, JSON.stringify({ ...legacy, renderRevision: 2 }));
+    expect(runCliFail(tmpRoot, ["scenario", "verify", "--input", input, "--page", dir]).status).toBe(1);
+    runCli(tmpRoot, ["scenario", "render", "--input", input, "--confirm", "--force"]);
+    runCli(tmpRoot, ["scenario", "extract", "--page", dir, "--output", "extracted-revision.scenario.json"]);
+    const extracted = JSON.parse(fs.readFileSync(path.join(tmpRoot, "extracted-revision.scenario.json"), "utf8"));
+    expect(extracted).toMatchObject({ renderRevision: 2, tableCid: legacy.tableCid });
+    fs.writeFileSync(inputPath, JSON.stringify(extracted));
+    expect(runCli(tmpRoot, ["scenario", "verify", "--input", input, "--page", dir])).toContain("零漂移");
   });
 
   it("未知子命令退出非零", () => {
@@ -225,6 +245,37 @@ describe("wl-skills scenario CLI", () => {
     expect(tolerant(["validate", "--json"])).not.toContain("W1");
   });
 
+  it.each([
+    ["edited", "漂移"],
+    ["deleted", "不存在"],
+  ])("W1 回执在页外 Scenario 源 %s 后过期", (mutation, reason) => {
+    const scope = `src/views/sale/scenario-freshness-${mutation}`;
+    const input = `checks/scenario-freshness-${mutation}.json`;
+    const source = path.join(tmpRoot, input);
+    const doc = { ...fixtureDoc(), dir: scope, renderRevision: 2, toolbar: [], operations: [], formSections: [] };
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(source, JSON.stringify(doc));
+    runCli(tmpRoot, ["scenario", "render", "--input", input, "--confirm"]);
+
+    const receiptArgs = ["--run-id", `scenario-freshness-${mutation}`, "--json"];
+    const validate = ["validate", scope, ...receiptArgs];
+    const checked = JSON.parse(runCli(tmpRoot, validate));
+    expect(checked.issues.some(issue => issue.rule === "W1")).toBe(false);
+    expect(checked.summary.checkedFiles).toContain(input);
+    const status = () => JSON.parse(runCli(tmpRoot, ["status", ...receiptArgs]));
+    expect(status()).toMatchObject({
+      stale: false,
+      tools: [expect.objectContaining({ checkedFiles: expect.arrayContaining([expect.objectContaining({ path: input, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) })]) })],
+    });
+
+    if (mutation === "deleted") fs.unlinkSync(source);
+    else fs.writeFileSync(source, JSON.stringify({ ...doc, columns: [{ ...doc.columns[0], label: "合同公司" }] }));
+    expect(status()).toMatchObject({ stale: true, validationStatus: "stale" });
+    const rerun = runCliFail(tmpRoot, validate);
+    expect(rerun?.status).toBe(1);
+    expect(JSON.parse(rerun.stdout).issues).toContainEqual(expect.objectContaining({ rule: "W1", text: expect.stringContaining(reason) }));
+  });
+
   it("from-spec：page-spec 引导为 scenario JSON 并可渲染", () => {
     const specPath = path.join(tmpRoot, "page-spec.input.json");
     fs.writeFileSync(specPath, JSON.stringify({
@@ -249,6 +300,7 @@ describe("wl-skills scenario CLI", () => {
     const doc = JSON.parse(fs.readFileSync(path.join(tmpRoot, "fromspec.scenario.json"), "utf8"));
     expect(doc.pattern).toBe("list");
     expect(doc.renderTrack).toBe("codegen");
+    expect(doc.renderRevision).toBe(2);
     const rendered = runCli(tmpRoot, [
       "scenario", "render", "--input", "fromspec.scenario.json",
       "--output", "src/views/bench/fromspec", "--confirm",

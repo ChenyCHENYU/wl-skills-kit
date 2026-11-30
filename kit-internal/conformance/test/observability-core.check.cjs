@@ -33,6 +33,28 @@ function routeOptions(task) {
   };
 }
 
+test("whole-project snapshots exclude current and legacy volatile state while preserving real inputs", t => {
+  const options = workspace(t);
+  const write = (relative, text) => { const file = path.join(options.projectRoot, relative); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const facts = [".wl-skills/state/bd/manifest.json", ".wl-skills-bd/config.json", ".wl-skills-bd/contracts/wl-delivery-profile.v1.json", ".wl-skills-bd/rules/catalog.json", ".wl-skills/state/bd/ddl-ledger.json"];
+  for (const relative of facts) write(relative, "original fact");
+  const before = core.captureSnapshot({ ...options, targets: ["."] });
+  const volatile = [];
+  for (const key of ["kit", "ui", "bd", "design", "test"]) {
+    const legacy = key === "kit" ? ".wl-skills" : `.wl-skills-${key}`;
+    for (const relative of [`.wl-skills/state/${key}/runs/receipt.json`, `.wl-skills/state/${key}/cache/index.json`, `.wl-skills/state/${key}/backups/before.json`, `${legacy}/runs/receipt.json`, `${legacy}/.state/index.json`, `${legacy}/backups/before.json`]) { write(relative, "generated state"); volatile.push(relative); }
+  }
+  const after = core.captureSnapshot({ ...options, targets: ["."] });
+  assert.equal(after.sha256, before.sha256);
+  assert.ok(facts.every(relative => after.files.some(file => file.path === relative)));
+  assert.equal(core.captureSnapshot({ ...options, targets: [volatile[0]] }).files.length, 1, "Explicit state inputs remain observable");
+  write(facts[2], "changed profile");
+  assert.notEqual(core.captureSnapshot({ ...options, targets: ["."] }).sha256, before.sha256);
+  const profileChanged = core.captureSnapshot({ ...options, targets: ["."] });
+  write("src/page.vue", "changed source");
+  assert.notEqual(core.captureSnapshot({ ...options, targets: ["."] }).sha256, profileChanged.sha256);
+});
+
 test("a standalone notice respects explain-only intent and establishes a run before suggesting checks", t => {
   const options = workspace(t);
   const view = (task, runId) => core.attachNotice({

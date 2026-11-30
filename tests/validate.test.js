@@ -19,6 +19,7 @@ import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import apiContract from "../lib/api-contract.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -221,6 +222,72 @@ describe("validate end-to-end integration", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/data\.ts/);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("pre-commit rescans contracts for a staged Delivery Profile and rejects a working-tree-only override", () => {
+    const root = makeProject();
+    try {
+      const page = "src/views/acme/contract";
+      const dir = writePage(root, page, "<template><div /></template>",
+        'export const pageDefinition = { dataset: dataset({resource: "actual/records", fields: []}) };');
+      fs.writeFileSync(path.join(dir, "index.scss"), "");
+      const profilePath = path.join(root, apiContract.DELIVERY_PROFILE_RESOURCE);
+      fs.mkdirSync(path.dirname(profilePath), { recursive: true });
+      const original = structuredClone(apiContract.DEFAULT_PROFILE);
+      fs.writeFileSync(profilePath, JSON.stringify(original));
+      const contract = apiContract.buildStandaloneContract({ contractId: "records", service: "pl", resource: "actual/records",
+        module: "acme", permissionPrefix: "pl_records", profile: original });
+      contract.completion.contractStatus = "confirmed";
+      fs.writeFileSync(path.join(dir, "api.md"), apiContract.renderApiMarkdown(contract));
+      commitFixture(root);
+
+      const changed = structuredClone(original);
+      changed.transport.operations.page.path = "alternatePage";
+      fs.writeFileSync(profilePath, JSON.stringify(changed));
+      expect(runGit(root, ["add", "--", apiContract.DELIVERY_PROFILE_RESOURCE]).status).toBe(0);
+      const staged = runValidate(root, ["--pre-commit", "--strict"]);
+      expect(staged.status).toBe(1);
+      expect(staged.stdout).toContain("AC012 operations.page.externalPath");
+
+      expect(runGit(root, ["restore", "--staged", "--", apiContract.DELIVERY_PROFILE_RESOURCE]).status).toBe(0);
+      fs.appendFileSync(path.join(dir, "index.vue"), "\n<!-- staged -->");
+      expect(runGit(root, ["add", "--", page + "/index.vue"]).status).toBe(0);
+      const unstaged = runValidate(root, ["--pre-commit", "--strict"]);
+      expect(unstaged.status).toBe(1);
+      expect(unstaged.stderr).toContain(apiContract.DELIVERY_PROFILE_RESOURCE);
+      expect(unstaged.stderr).toContain("未暂存或未跟踪");
+
+      fs.writeFileSync(profilePath, JSON.stringify(original));
+      const clean = runValidate(root, ["--pre-commit", "--strict"]);
+      expect(clean.status, clean.stdout + clean.stderr).toBe(0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("pre-commit distinguishes an ignored custom Profile from an equivalent expanded-install copy", () => {
+    const root = makeProject();
+    try {
+      const rel = "src/views/acme/profile";
+      const dir = writePage(root, rel, "<template><div /></template>", "export const enabled = true;");
+      fs.writeFileSync(path.join(root, ".gitignore"), apiContract.DELIVERY_PROFILE_RESOURCE + "\n");
+      commitFixture(root);
+      fs.appendFileSync(path.join(dir, "index.vue"), "\n<!-- staged -->");
+      expect(runGit(root, ["add", "--", rel + "/index.vue"]).status).toBe(0);
+      const profilePath = path.join(root, apiContract.DELIVERY_PROFILE_RESOURCE);
+      fs.mkdirSync(path.dirname(profilePath), { recursive: true });
+      fs.writeFileSync(profilePath, JSON.stringify(apiContract.DEFAULT_PROFILE, null, 2));
+      expect(runValidate(root, ["--pre-commit"]).status).toBe(0);
+
+      const changed = structuredClone(apiContract.DEFAULT_PROFILE);
+      changed.transport.operations.page.path = "alternatePage";
+      fs.writeFileSync(profilePath, JSON.stringify(changed));
+      const result = runValidate(root, ["--pre-commit"]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(apiContract.DELIVERY_PROFILE_RESOURCE);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("pre-commit includes staged deletions in page selection", () => {

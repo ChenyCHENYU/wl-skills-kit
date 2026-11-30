@@ -36,6 +36,10 @@ const {
   splitMarkdownRow,
 } = require("../menu/menu-support");
 
+const ORDER_ONLY_FIELDS = ["id", "sysAppNo", "menuName", "menuNameCode", "parentId", "type", "path", "icon", "orderNum", "useCache", "common", "hidden", "editMode", "component", "permission"];
+const ORDER_NUMBER_FIELDS = new Set(["orderNum", "useCache", "common"]);
+const ORDER_BOOLEAN_FIELDS = new Set(["hidden", "editMode"]);
+
 async function resolveMenuDomain(config) {
   const configured = config.menu?.domainId;
   if (configured && !String(configured).includes("domainId")) return { ok: true, domainId: configured };
@@ -283,23 +287,41 @@ function orderOnlyInputError(items) {
 }
 
 function orderOnlyPlan(items, menus) {
-  const fields = ["id", "sysAppNo", "menuName", "menuNameCode", "parentId", "type", "path", "icon", "orderNum", "useCache", "common", "hidden", "editMode", "component", "permission"];
   const byId = new Map(menus.map(menu => [String(menu.id), menu]));
   const expectedItems = [];
   const effectiveItems = [];
   for (const item of items) {
     const existing = byId.get(String(item.id));
     if (!existing) throw new Error(`仅排序拒绝新增/未知菜单：${item.id}`);
-    const desired = { ...Object.fromEntries(fields.filter(key => Object.hasOwn(existing, key)).map(key => [key, existing[key]])), orderNum: item.orderNum };
+    const desired = { ...orderProtectedFields(existing), orderNum: item.orderNum };
     expectedItems.push(desired);
     if (numberValue(existing.orderNum) !== item.orderNum) effectiveItems.push(desired);
   }
   return { orderOnly: true, expectedItems, effectiveItems };
 }
 
+function orderProtectedFields(menu) {
+  return Object.fromEntries(ORDER_ONLY_FIELDS.filter(key => Object.hasOwn(menu, key)).map(key => [key, menu[key]]));
+}
+
+function orderSiblingBaseline(plan, menus) {
+  const parentIds = new Set(plan.effectiveItems.map(menu => stringValue(menu.parentId)));
+  const submitted = new Set(plan.expectedItems.map(menu => stringValue(menu.id)));
+  const scope = { parentIds, submitted };
+  return { ...scope, rows: orderSiblings(menus, scope).map(orderProtectedFields) };
+}
+
+function orderSiblings(menus, scope) {
+  return menus.filter(menu => menu.id != null && scope.parentIds.has(stringValue(menu.parentId)) && !scope.submitted.has(stringValue(menu.id)));
+}
+
 async function buildDirectMenuPlan(args, config) {
   if (!Array.isArray(args.items) || args.items.length === 0) throw new Error("参数错误：items 必须是非空数组");
-  return directMenuPlan(args, config, await queryMenuState(config));
+  const menuState = await queryMenuState(config);
+  const plan = directMenuPlan(args, config, menuState);
+  // 只为确认后的真实写入保留同组读取证据，预览及 planHash 结构保持兼容。
+  if (args.confirmApply === true && plan.effectiveItems?.length) plan.siblingBaseline = orderSiblingBaseline(plan, menuState.flatMenus);
+  return plan;
 }
 
 function formatDirectMenuPreview(plan) {
@@ -336,16 +358,66 @@ async function verifyOrderOnly(plan, config) {
   try {
     const current = await queryMenuState(config);
     const byId = new Map(current.flatMenus.map(menu => [String(menu.id), menu]));
-    const mismatches = plan.expectedItems.filter(item => orderRowChanged(item, byId.get(String(item.id)))).map(item => item.id);
-    return { checked: true, mismatches, passed: mismatches.length === 0 };
+    const differences = plan.expectedItems.map(item => ({ id: item.id, fields: orderRowDifferences(item, byId.get(String(item.id))) })).filter(item => item.fields.length);
+    const mismatches = differences.map(item => item.id);
+    const untargetedDrift = orderSiblingDrift(plan.siblingBaseline, current.flatMenus, byId);
+    return { checked: true, mismatches, passed: !mismatches.length && !untargetedDrift.length,
+      ...(differences.length ? { differences } : {}), checkedParentIds: [...plan.siblingBaseline.parentIds], ...(untargetedDrift.length ? { untargetedDrift } : {}) };
   } catch {
     return { checked: false, passed: false, mismatches: [], reason: "菜单排序写入后的实际数据回查失败，不宣称排序已生效" };
   }
 }
 
-function orderRowChanged(expected, actual) {
-  if (!actual || numberValue(actual.orderNum) !== expected.orderNum) return true;
-  return ["parentId", "path", "component", "type", "permission", "menuNameCode"].some(key => stringValue(expected[key]) !== stringValue(actual[key]));
+function orderSiblingDrift(baseline, menus, byId) {
+  const beforeIds = new Set(baseline.rows.map(menu => stringValue(menu.id)));
+  const drift = [];
+  for (const before of baseline.rows) {
+    const after = byId.get(stringValue(before.id));
+    const fields = orderRowDifferences(before, after);
+    if (!fields.length) continue;
+    const evidence = { id: before.id, parentId: stringValue(before.parentId) };
+    drift.push(after ? { ...evidence, kind: "changed", fields } : { ...evidence, kind: "missing" });
+  }
+  for (const menu of orderSiblings(menus, baseline)) {
+    if (!beforeIds.has(stringValue(menu.id))) drift.push({ id: menu.id, parentId: stringValue(menu.parentId), kind: "appeared" });
+  }
+  return drift;
+}
+
+function orderRowDifferences(expected, actual) {
+  if (!actual) return ["id"];
+  return ORDER_ONLY_FIELDS.filter(key => orderFieldValue(key, expected[key]) !== orderFieldValue(key, actual[key]));
+}
+
+function orderFieldValue(key, value) {
+  if (ORDER_BOOLEAN_FIELDS.has(key)) return orderBooleanFieldValue(value);
+  if (!ORDER_NUMBER_FIELDS.has(key)) return stringValue(value);
+  if (value == null || value === "") return null;
+  const number = numberValue(value);
+  return Number.isFinite(number) ? number : value;
+}
+
+function orderBooleanFieldValue(value) {
+  if (value == null || value === "") return null;
+  if ([true, 1, "1", "true"].includes(value)) return true;
+  if ([false, 0, "0", "false"].includes(value)) return false;
+  return value;
+}
+
+function orderVerificationAppendix(verification) {
+  if (!verification || verification.passed) return "";
+  if (!verification.checked) return `\n\n⚠️ ${verification.reason}`;
+  const differences = (verification.differences || []).map(item => `${item.id}（${item.fields.join("、")}）`).join("、");
+  const messages = [];
+  if (differences) messages.push(`菜单排序回查发现字段异常：${differences}。请核对实际记录。`);
+  if (verification.untargetedDrift?.length) messages.push(untargetedDriftText(verification.untargetedDrift));
+  return messages.map(message => `\n\n⚠️ ${message}`).join("");
+}
+
+function untargetedDriftText(drift) {
+  const labels = { appeared: "出现", missing: "未查到", changed: "字段变化" };
+  const details = drift.map(item => `${item.id}（${labels[item.kind]}${item.fields ? `：${item.fields.join("、")}` : ""}；父级 ${item.parentId || "根"}）`).join("、");
+  return `排序前后发现同组未提交菜单变化：${details}。变化原因尚未确认。`;
 }
 
 function visibilityCandidate(row) {
@@ -464,7 +536,7 @@ async function completeDirectMenu(plan, rows, config) {
   const orderVerification = await verifyOrderOnly(plan, config);
   const ok = rows.every((row) => row.ok) && (!orderVerification || orderVerification.passed);
   const visibility = await verifyPermissionTreeVisibility(rows, config);
-  const result = completedResult(`${formatMenuRows(rows)}${visibilityAppendix(visibility)}`, {
+  const result = completedResult(`${formatMenuRows(rows)}${orderVerificationAppendix(orderVerification)}${visibilityAppendix(visibility)}`, {
     planHash: plan.planHash,
     results: rows,
     visibility,

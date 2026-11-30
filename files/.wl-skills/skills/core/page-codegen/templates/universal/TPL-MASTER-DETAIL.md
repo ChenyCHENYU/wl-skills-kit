@@ -181,7 +181,10 @@ import {
 const vm = createPage();
 const masterTableRef = toRef(vm, "masterTableRef");
 const detailTableRef = toRef(vm, "detailTableRef");
-onMounted(() => vm.master.select());
+onMounted(() => {
+  // 当前项目请求层已显示错误，首屏查询不再上报同一次失败。
+  void vm.master.select().catch(() => undefined);
+});
 </script>
 
 <style scoped lang="scss">

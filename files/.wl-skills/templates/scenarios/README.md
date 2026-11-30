@@ -31,6 +31,8 @@ wl-skills scenario extract --page src/views/sale/customer --output contracts/cus
 
 ## 往返保证
 
+- codegen 新模板使用 `renderRevision: 2`，存量未声明版本的 JSON 继续按版本 `1` 生成和验证。升级时修改 JSON、预览后重新渲染并执行 `scenario verify`。重新提取时保留生成版本与现有表格 CID。
+
 - **声明式核心**（query/columns/toolbar/operations/formSections/API/cid）：
   `extract(render(doc))` 与 `doc` 定点一致，`data.ts / index.vue / page-spec.json` 字节级还原；
   测试 `tests/scenario-roundtrip.test.js` 锁定，回归即红。

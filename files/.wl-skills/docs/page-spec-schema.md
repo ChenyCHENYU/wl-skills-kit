@@ -235,6 +235,8 @@ wl-skills template mirror --path src/views/domain/page --bundle --output .wl-ski
   的 `definitionValidators` 为该来源绑定项目语义校验脚本，闭合真实字段、按钮和接口验证
 - S6 仅在 `apiContract` 文件或 `api.md` 中存在 `wl-api-contract` 机器契约时执行；字段名只做
   snake_case/camelCase 规范化，不根据中文标签猜测。纯展示字段用 `contractField:false` 精确豁免。
+- 本页 `data.ts` 静态声明 `pageDefinition.dataset` 时，K9 可直接核对其资源和显式查询字段。
+  缺机器契约会标记待验，严格模式会报错；镜像仍用于记录实现。动态字段映射以项目验证脚本的实测为准。
 - error 级别在 `--pre-commit` 时阻断提交，形成"生成 → 卡控 → 修复 → 复扫"闭环
 
 ### constraints 支持项

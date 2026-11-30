@@ -684,11 +684,17 @@ function shouldIncludeStaticFile(relPath, validationConfig) {
   return projectHasBusinessMockFiles();
 }
 
-const DELIVERY_PROFILE_RELATIVE = ".wl-skills/contracts/wl-delivery-profile.v1.json";
+const { DELIVERY_PROFILE_RESOURCE: DELIVERY_PROFILE_RELATIVE } = require("../lib/api-contract");
+const PROJECT_GUIDE_OVERRIDES = new Set([".wl-skills/standards/index.md", ".wl-skills/skills/_pipeline.md"]);
 
-function isInstallPreserved(relPath, dest) {
+function isInstallPreserved(relPath, dest, oldManifest) {
   const projectOwned = relPath === DELIVERY_PROFILE_RELATIVE || isReportFile(relPath);
-  return projectOwned && fs.existsSync(dest);
+  return fs.existsSync(dest) && (projectOwned || isProjectGuideOverride(relPath, oldManifest));
+}
+
+function isProjectGuideOverride(relPath, oldManifest) {
+  return PROJECT_GUIDE_OVERRIDES.has(relPath) && isLocallyModifiedManagedFile(relPath, oldManifest || {})
+    && fileMd5(path.join(TARGET_DIR, relPath)) !== fileMd5(path.join(FILES_DIR, relPath));
 }
 
 function preserveCustomizedDeliveryProfile(relPath, dest, context) {
@@ -708,7 +714,7 @@ function sharedMarkdownConflict(oldManifest, relPath, dest, desiredHash) {
 
 function findInstallConflict(oldManifest, relPath, desiredHash, sharedSourceRelPath) {
   const dest = path.join(TARGET_DIR, relPath);
-  if (!fs.existsSync(dest) || isInstallPreserved(relPath, dest)) return null;
+  if (!fs.existsSync(dest) || isInstallPreserved(relPath, dest, oldManifest)) return null;
   if (sharedSourceRelPath || isSharedProjectConfig(relPath) || !fs.statSync(dest).isFile()) return null;
   if (isSharedMarkdown(relPath)) return sharedMarkdownConflict(oldManifest, relPath, dest, desiredHash);
   const installedHash = manifestInstalledHash(oldManifest, relPath);
@@ -809,6 +815,10 @@ function installStaticFile(relPath, context) {
 function installOrdinaryStatic(relPath, { src, dest, targetRelPath }, context) {
   const srcHash = fileMd5(src);
   if (preserveUnownedFile(targetRelPath, srcHash, context)) return;
+  if (isProjectGuideOverride(targetRelPath, context.oldManifest)) {
+    retainProjectGuide(context, targetRelPath);
+    return;
+  }
   context.manifest.files[targetRelPath] = srcHash;
   if (preserveCustomizedDeliveryProfile(targetRelPath, dest, context)) return;
   if (preserveInstalledReport(relPath, dest, context.stats)) {
@@ -972,9 +982,19 @@ function removeLegacyFile(filePath, label) {
 }
 
 function keepProjectFact(context, relPath) {
+  if (isProjectGuideOverride(relPath, context.oldManifest)) {
+    retainProjectGuide(context, relPath);
+    return true;
+  }
   if (!relPath.startsWith(".wl-skills/contracts/") && !isReportFile(relPath) && !/env\.local\.json$/.test(relPath)) return false;
   context.manifest.references[relPath] = "project-owned";
   return true;
+}
+
+function retainProjectGuide(context, relPath) {
+  context.manifest.references[relPath] = "project-owned";
+  updateInstallCounter(context.stats, "preserved");
+  if (dryRun) console.log(`  保留  ${relPath}  (项目已修改的导航/流程文档)`);
 }
 
 function retireSharedContribution(context, oldManifest, relPath) {
@@ -1026,7 +1046,8 @@ function cleanupStaleManagedFile(context, oldManifest, relPath) {
 }
 
 function skipStaleCleanup(context, manifest, rel) {
-  return context.manifest.files[rel] || Boolean(manifest.managedMcp?.records?.[rel]) && !manifest.managedJson?.[rel];
+  return context.manifest.files[rel] || context.manifest.references[rel] === "project-owned" ||
+    Boolean(manifest.managedMcp?.records?.[rel]) && !manifest.managedJson?.[rel];
 }
 
 function cleanupStaleManagedFiles(context, oldManifest) {
@@ -1986,7 +2007,7 @@ function inspectPageDirectory(dir, names) {
 function scanPageDirs(scanRel, validationConfig, pageFiles) {
   const scanDir = resolveProjectPath(TARGET_DIR, scanRel || "src/views", { allowRoot: true });
   if (!fs.existsSync(scanDir)) return [];
-  const dirs = groupFilesByDirectory(pageFiles || walkDir(scanDir, TARGET_DIR));
+  const dirs = groupFilesByDirectory(pageFiles || require("../lib/validation-files").walkValidationFiles(scanDir, TARGET_DIR));
   const pages = [];
   for (const [dir, names] of dirs.entries()) {
     if (!names.has("index.vue")) continue;
@@ -2004,7 +2025,7 @@ function findMockFiles() {
 
 function addDictsUnder(root, result) {
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return;
-  for (const rel of walkDir(root, root)) {
+  for (const rel of require("../lib/validation-files").walkValidationFiles(root, root)) {
     if (path.basename(rel) === "dicts.ts") result.add(path.join(root, rel));
   }
 }
@@ -2111,12 +2132,16 @@ function scenarioSourceForPage(page) {
   if (!fs.existsSync(specPath)) return "";
   try {
     const spec = JSON.parse(fs.readFileSync(specPath, "utf8"));
-    if (typeof spec.scenarioRef !== "string" || !spec.scenarioRef) return "";
-    const source = resolveProjectPath(TARGET_DIR, path.resolve(path.dirname(specPath), spec.scenarioRef));
-    return path.relative(TARGET_DIR, source).replace(/\\/g, "/");
+    const ref = scenarioReference(spec);
+    return typeof ref === "string" && ref ? resolveScenarioSource(page.dir, ref) : "";
   } catch {
     return "";
   }
+}
+
+function resolveScenarioSource(pageDir, ref) {
+  const source = resolveProjectPath(TARGET_DIR, path.resolve(TARGET_DIR, pageDir, ref));
+  return path.relative(TARGET_DIR, source).replace(/\\/g, "/");
 }
 
 function stagedTouchesPage(stagedFiles, page) {
@@ -2129,6 +2154,7 @@ function stagedTouchesPage(stagedFiles, page) {
 
 function globallyRelevantStaged(stagedFiles, validationConfig) {
   if (stagedFiles.some((file) => file === ".wl-skills-validate.json"
+    || file === DELIVERY_PROFILE_RELATIVE
     || file.endsWith("/dicts.ts") || file.endsWith("/api.md"))) return true;
   return Array.from(validationConfig.definitionValidators.keys()).some((source) =>
     stagedFiles.some((file) => isPathWithin(file, source)));
@@ -2160,7 +2186,7 @@ function hasValidationRelevantStagedFiles(stagedSet, scanPath, validationConfig,
 
 function rejectDirtyValidationInputs(pages, validationConfig, dictionaryScope) {
   if (!preCommit || validationUnstaged.size === 0 || (pages.length === 0 && !dictionaryScope.explicit)) return false;
-  const dependencies = new Set([".wl-skills-validate.json", "package.json", ...dictionaryScope.inputs.map(file => path.relative(TARGET_DIR, file).replace(/\\/g, "/"))]);
+  const dependencies = new Set([".wl-skills-validate.json", "package.json", DELIVERY_PROFILE_RELATIVE, ...dictionaryScope.inputs.map(file => path.relative(TARGET_DIR, file).replace(/\\/g, "/"))]);
   for (const page of pages) {
     const source = scenarioSourceForPage(page);
     if (source) dependencies.add(source);
@@ -2326,15 +2352,18 @@ function appendSpecIssues(issues, pages) {
 }
 
 // ── scenario 防漂移 W1：page-spec.scenarioRef 指向事实源时自动逐字节核对 ──
-function loadScenarioForDrift(absDir, ref, page, issues) {
+function loadScenarioForDrift(ref, page, issues, checkedFiles) {
   try {
-    const scenarioAbs = resolveProjectPath(TARGET_DIR, path.resolve(absDir, ref));
+    const source = resolveScenarioSource(page.dir, ref);
+    const scenarioAbs = path.join(TARGET_DIR, source);
     if (!fs.existsSync(scenarioAbs)) {
       issues.push({ level: "error", dir: page.dir, rule: "W1",
         text: `page-spec.scenarioRef 指向的 scenario JSON 不存在：${ref}` });
       return null;
     }
-    return JSON.parse(fs.readFileSync(scenarioAbs, "utf8"));
+    const content = fs.readFileSync(scenarioAbs, "utf8");
+    checkedFiles.add(source);
+    return JSON.parse(content);
   } catch (error) {
     issues.push({ level: "error", dir: page.dir, rule: "W1",
       text: `scenario JSON 读取或解析失败（${ref}）：${error.message}` });
@@ -2361,14 +2390,13 @@ function scenarioReference(spec) {
 }
 
 function appendScenarioDriftIssues(issues, pages, specsByDir) {
-  let verified = 0;
+  const checkedFiles = new Set();
   for (const page of pages) {
     const absDir = path.join(TARGET_DIR, page.dir);
     const spec = specsByDir ? specsByDir.get(page.dir) : null;
     const ref = scenarioReference(spec);
     if (!ref) continue;
-    verified++;
-    const doc = loadScenarioForDrift(absDir, ref, page, issues);
+    const doc = loadScenarioForDrift(ref, page, issues, checkedFiles);
     if (!doc) continue;
     const result = verifyScenarioForDrift(doc, absDir, ref, page, issues);
     if (!result) continue;
@@ -2386,7 +2414,7 @@ function appendScenarioDriftIssues(issues, pages, specsByDir) {
       });
     }
   }
-  return verified;
+  return checkedFiles;
 }
 
 function readProjectScripts() {
@@ -2558,7 +2586,7 @@ function printValidationHeader(scanPath) {
 }
 
 function runValidationAst(issues, scanPath, stagedSet, pageFiles) {
-  const stagedFiles = preCommit && stagedSet ? Array.from(stagedSet) : undefined;
+  const stagedFiles = preCommit && stagedSet && !stagedSet.has(DELIVERY_PROFILE_RELATIVE) ? Array.from(stagedSet) : undefined;
   const result = runAstRules(TARGET_DIR, scanPath, { stagedFiles, strict, pageFiles, requireAst: preCommit || strict });
   issues.push(...result.issues);
   return result;
@@ -2631,7 +2659,7 @@ function collectValidation(scanPath, pages, pageFiles, stagedSet, validationConf
   const componentResult = componentIssues({
     projectRoot: TARGET_DIR,
     scanPath,
-    sourceFiles: preCommit && stagedSet ? Array.from(stagedSet) : undefined,
+    sourceFiles: preCommit && stagedSet ? Array.from(stagedSet) : pageFiles,
   });
   issues.push(...componentResult.issues);
   const dictionaries = appendDictionaryContractIssues(issues, dictionaryScope);
@@ -2640,7 +2668,7 @@ function collectValidation(scanPath, pages, pageFiles, stagedSet, validationConf
   const definitionValidators = appendDefinitionValidatorIssues(
     issues, specResult.definitionSources, validationConfig,
   );
-  appendScenarioDriftIssues(issues, pages, specResult.specsByDir);
+  const scenarioFiles = appendScenarioDriftIssues(issues, pages, specResult.specsByDir);
   const typeCheckResult = appendTypeCheckIssues(issues);
   return {
     issues,
@@ -2650,11 +2678,13 @@ function collectValidation(scanPath, pages, pageFiles, stagedSet, validationConf
         ...pages.flatMap((page) => ["index.vue", "data.ts"].map((name) => path.join(page.dir, name)).filter((rel) => fs.existsSync(path.join(TARGET_DIR, rel)))),
         ...(astResult.checkedFiles || []),
         ...dictionaries.checkedFiles,
+        ...scenarioFiles,
       ])],
       astPages: astResult.pages,
       astAvailable: astResult.astAvailable,
       astCacheHits: astResult.cacheHits,
       astCacheMisses: astResult.cacheMisses,
+      apiBindings: astResult.apiBindingPaths?.length ? { count: astResult.apiBindingPaths.length, files: astResult.apiBindingPaths.slice(0, 20) } : undefined,
       specPages: specResult.alignedPages,
       dictContracts: dictionaries.count,
       components: componentResult.selected.length,
@@ -2672,9 +2702,9 @@ function reportJsonValidation(scanPath, summary, issues) {
   const warns = countValidationIssues(issues, "warn");
   const ok = errors === 0 && (!strict || warns === 0);
   console.log(JSON.stringify({ ok, scanPath, requestedTarget: validationScanPath(), summary: { ...summary, errors, warns },
-    ...(validationReceipt ? { runId: validationReceipt.runId, executionStatus: validationReceipt.executionStatus, validationStatus: validationReceipt.validationStatus, receiptPath: validationReceipt.recordPath } : {}),
+    ...(validationReceipt ? { runId: validationReceipt.runId, executionStatus: validationReceipt.executionStatus, validationStatus: validationReceipt.validationStatus, checks: validationReceipt.checks, receiptPath: validationReceipt.recordPath } : {}),
     issues: issues.map((issue) => ({ level: issue.level || "warn", dir: issue.dir,
-      rule: issue.rule || null, text: issue.text })) }));
+      rule: issue.rule || null, text: issue.text, ...(issue.check ? { check: issue.check } : {}) })) }));
   if (!ok) process.exitCode = 1;
 }
 
@@ -2694,14 +2724,24 @@ let validationHandle;
 
 function recordValidation(summary, issues) {
   const integration = require("../lib/task-integration");
+  summary.requestedTarget = validationScanPath();
+  if (command !== "validate") summary.invokedAs = command;
   validationReceipt = integration.core.finishExecution(validationHandle, integration.scopedValidationFacts(validationHandle, summary, issues, strict, readOption("--page-verifier") || undefined));
 }
 
 function runValidate() {
   const integration = require("../lib/task-integration");
-  const opts = integration.taskOptions(TARGET_DIR, { runId: readOption("--run-id") || undefined, targets: [validationScanPath()], tool: command, readOnlyVerification: true });
+  const target = validationScanPath();
+  let scanPath = target;
+  let scopeError;
+  try { scanPath = require("../lib/validation-scope").validationPageScope(TARGET_DIR, target); }
+  catch (error) { scopeError = error; }
+  const opts = integration.taskOptions(TARGET_DIR, { runId: readOption("--run-id") || undefined, targets: [scanPath], tool: "validate", readOnlyVerification: true });
   validationHandle = integration.core.beginExecution(opts);
-  try { runValidatePipeline(); }
+  try {
+    if (scopeError) throw scopeError;
+    runValidatePipeline(scanPath);
+  }
   catch (error) { reportValidationFailure(error); }
   finally {
     if (!validationReceipt) validationReceipt = integration.core.finishExecution(validationHandle, { exitCode: process.exitCode || 0, validationStatus: "unverified", checks: [], summary: { reason: "Validation stopped before a page pipeline completed" } });
@@ -2722,8 +2762,7 @@ function hasValidationWork(pages, dictionaryScope) {
   return pages.length > 0 || (preCommit && dictionaryScope.explicit && dictionaryScope.files.length > 0);
 }
 
-function runValidatePipeline() {
-  const scanPath = require("../lib/validation-scope").validationPageScope(TARGET_DIR, validationScanPath());
+function runValidatePipeline(scanPath) {
   const jsonOutput = args.includes("--json");
   loadValidateEngines();
   const stagedSet = getValidationStagedSet();
@@ -2731,7 +2770,7 @@ function runValidatePipeline() {
   if (rejectBrokenPageEntrypoints(stagedSet)) return;
   const validationConfig = loadValidationConfig(TARGET_DIR);
   const scanDir = resolveProjectPath(TARGET_DIR, scanPath, { allowRoot: true });
-  const pageFiles = fs.existsSync(scanDir) ? walkDir(scanDir, TARGET_DIR) : [];
+  const pageFiles = fs.existsSync(scanDir) ? require("../lib/validation-files").walkValidationFiles(scanDir, TARGET_DIR) : [];
   const allPages = scanPageDirs(scanPath, validationConfig, pageFiles);
   const pages = selectValidationPages(allPages, stagedSet, validationConfig);
   const dictionaryScope = require("../lib/dictionary-validation-scope").resolveDictionaryValidationScope(
@@ -3686,7 +3725,7 @@ function runScenarioExtract() {
   const pageAbbr = path.basename(abs).replace(/[^a-z0-9]+/gi, "").slice(0, 8) || "page";
   const { doc, warnings } = extractScenario({
     ...inputs,
-    options: { tableCid: `${pageAbbr}-${Date.now().toString(36)}` },
+    options: { fallbackTableCid: `${pageAbbr}-${Date.now().toString(36)}` },
   });
   for (const warning of warnings) console.log(`  ⚠ ${warning}`);
   const output = readOption("output");

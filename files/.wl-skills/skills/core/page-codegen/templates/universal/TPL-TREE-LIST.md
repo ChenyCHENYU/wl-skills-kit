@@ -195,7 +195,10 @@ import {
 const modalRef = ref<InstanceType<typeof c_formModal>>();
 const vm = createPage(modalRef);
 const tableRef = toRef(vm, "tableRef");
-onMounted(() => vm.initialize());
+onMounted(() => {
+  // 当前项目请求层已显示错误，首屏查询不再上报同一次失败。
+  void vm.initialize().catch(() => undefined);
+});
 </script>
 
 <style scoped lang="scss">

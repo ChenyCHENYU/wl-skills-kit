@@ -196,7 +196,10 @@ import {
 const modalRef = ref<InstanceType<typeof c_formModal>>();
 const vm = createPage(modalRef);
 const tableRef = toRef(vm, "tableRef");
-onMounted(() => vm.select());
+onMounted(() => {
+  // 当前项目请求层已显示错误，首屏查询不再上报同一次失败。
+  void vm.select().catch(() => undefined);
+});
 </script>
 
 <style scoped lang="scss">
@@ -216,3 +219,5 @@ onMounted(() => vm.select());
 ```
 
 主从页分别创建两份 `usePageQuery`，在本页函数中设置明细上下文和清空规则；树表页在本页函数中处理树选择。不要为几个不同事件增加统一业务渲染器。列表响应不是 `data.records/total/summary` 时，在 `request` 内明确映射；首次查询、搜索/重置/保存回第一页、页大小限制、删除越界回退和请求竞态都由组合函数统一管理。
+
+调用方只在收到当前有效响应后提示成功或回填。组合函数以 `undefined` 表示校验未通过或请求已被清空、新查询取代；当前请求的异常仍交由调用方处理。首屏等自动查询在界面入口消费已由请求层提示的失败。项目的请求层若未提示，由界面显示一次可读错误。

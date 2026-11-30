@@ -214,6 +214,44 @@ describe("scope supervision through public CLI", () => {
     fs.renameSync(path.join(root, "src/views/station"), path.join(root, "src/views/renamed-station"));
     expect(status().validationStatus).toBe("failed");
   });
+  it("routes a natural drag request and enforces the same menu source boundary", () => {
+    const { root, task, status } = fixture();
+    const file = "vite/plugins/shared/pages.ts";
+    const planned = task("把采购菜单拖到第一位");
+    expect(planned.report.decision.selectedSkills).toEqual(["menu-sync"]);
+    expect(planned.report.decision.changeScope.kind).toBe("menu-order");
+    expect(planned.report.notice.action).toMatchObject({ mode: "apply", checksAllowed: true, businessWritesAuthorized: false });
+    expect(planned.report.decision.requiredChecks).toContain("menu-source-scope");
+    write(root, file, "export const groups = ['batching','station'];");
+    expect(status().changeScopeVerification.changes).toContain(file);
+    expect(status().validationStatus).toBe("failed");
+  });
+  it("does not lift explicit tool prohibitions when interpreting natural ordering", () => {
+    const planned = integration.decideTask({ task: "把采购菜单拖到第一位，不要调用任何工具", targets: [] });
+    expect(planned.selectedSkills).toEqual(["menu-sync"]);
+    expect(planned.action).toMatchObject({ mode: "apply", checksAllowed: false, businessWritesAuthorized: false });
+  });
+  it.each([
+    "把采购菜单拖拽到生产菜单后面",
+    "采购菜单调到第2项",
+    "采购菜单排在仓储菜单之后",
+    "把商品菜单往上拖两位",
+    "把采购菜单拖到第一位，不要调整页面注册",
+    "不用多解释，把采购菜单移到首位",
+  ])("recognizes explicit menu movement: %s", (taskText) => {
+    expect(scopeKind(taskText)).toBe("menu-order");
+  });
+  it.each([
+    "不要把采购菜单拖到第一位",
+    "采购菜单先不要拖到第一位",
+    "采购菜单不拖到第一位",
+    "只修改菜单页里拖拽排序功能，把第一项作为默认选中项",
+    "在导航栏组件中将按钮拖到第一位",
+    "调整采购菜单的字体顺序",
+    "将炉次确认排在实际转移前",
+  ])("keeps prohibited, UI and unclassified scope separate: %s", (taskText) => {
+    expect(scopeKind(taskText)).toBeNull();
+  });
   it("reports data-only changes in an excluded independent page", () => {
     const { root, task, check, status } = fixture();
     task(undefined, ["--page-scope", "checks/pages.json"]);
@@ -230,6 +268,69 @@ describe("scope supervision through public CLI", () => {
     write(root, "checks/pages.json", JSON.stringify(declaration));
     task(undefined, ["--page-scope", "checks/pages.json"]);
     expect(status().pendingChecks).toContain("batch-page-behavior");
+  });
+  it("declared verifier dependencies are bound to the receipt and invalidate later status", () => {
+    const { root, task, check, status } = fixture();
+    const manifestPath = "checks/pages.json";
+    const value = JSON.parse(fs.readFileSync(path.join(root, manifestPath), "utf8"));
+    value.verifierInputs = ["checks/result.json"];
+    value.affectedPages[0].browserChecks = ["current-page-feedback"];
+    write(root, manifestPath, JSON.stringify(value));
+    write(root, "checks/result.json", '{"pass":true}');
+    write(root, "checks/use-input.cjs", "const input = JSON.parse(require('fs').readFileSync(0,'utf8'));\n"
+      + "const result = require('./result.json').pass ? 'passed' : 'failed';\n"
+      + "console.log(JSON.stringify({pages:input.pages.map((p)=>({path:p.path,status:result,assertions:1,browserChecks:p.browserChecks?.map(id=>({id,status:result}))}))}));\n");
+    task(undefined, ["--page-scope", manifestPath]);
+    const verifier = ["--page-verifier", "checks/use-input.cjs"];
+    const first = check("src/views", verifier);
+    expect(first.status, first.stderr).toBe(0);
+    const recorded = first.report.summary.changeScope.behavior.invocation.inputs;
+    expect(recorded).toEqual([{ path: "checks/result.json", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }]);
+    expect(status().changeScopeVerification.behavior.status).toBe("passed");
+
+    write(root, "checks/result.json", '{"pass":false}');
+    const stale = status();
+    expect(stale.changeScopeVerification.behavior).toMatchObject({ status: "skipped", reason: expect.stringContaining("声明依赖已改变") });
+    expect(stale.pendingChecks).toContain("batch-page-behavior");
+    expect(check("src/views").status).toBe(1);
+    const failed = check("src/views", verifier);
+    expect(failed.status).toBe(1);
+    expect(failed.report.summary.changeScope.behavior.status).toBe("failed");
+
+    write(root, "checks/result.json", '{"pass":true}');
+    expect(status().changeScopeVerification.behavior.status).toBe("skipped");
+    expect(check("src/views", verifier).status).toBe(0);
+  });
+  it("rejects unavailable verifier inputs before executing and changed dependencies during execution", () => {
+    const { root, task, check } = fixture();
+    const manifestPath = "checks/pages.json";
+    const value = JSON.parse(fs.readFileSync(path.join(root, manifestPath), "utf8"));
+    value.verifierInputs = ["checks/result.json"];
+    write(root, manifestPath, JSON.stringify(value));
+    write(root, "checks/change-input.cjs", "const fs=require('fs'); const input=JSON.parse(fs.readFileSync(0,'utf8'));\n"
+      + "fs.writeFileSync('checks/was-run','yes'); fs.writeFileSync('checks/result.json','changed');\n"
+      + "console.log(JSON.stringify({pages:input.pages.map(p=>({path:p.path,status:'passed',assertions:1}))}));\n");
+    task(undefined, ["--page-scope", manifestPath]);
+    const verifier = ["--page-verifier", "checks/change-input.cjs"];
+    const blocked = check("src/views", verifier);
+    expect(blocked.status).toBe(1);
+    expect(blocked.report.summary.changeScope.behavior.reason).toContain("验证依赖缺失");
+    expect(fs.existsSync(path.join(root, "checks/was-run"))).toBe(false);
+    write(root, "checks/result.json", "before");
+    const during = check("src/views", verifier);
+    expect(during.status).toBe(1);
+    expect(during.report.summary.changeScope.behavior.reason).toContain("验证依赖改变");
+    expect(fs.existsSync(path.join(root, "checks/was-run"))).toBe(true);
+  });
+  it("bounds verifier dependency declarations and rejects project escapes", () => {
+    const { root, task } = fixture();
+    const manifest = "checks/pages.json";
+    const value = JSON.parse(fs.readFileSync(path.join(root, manifest), "utf8"));
+    for (const inputs of [["../outside.cjs"], ["checks/result.json", "checks/./result.json"], Array.from({ length: 65 }, (_, index) => "checks/file-" + index)]) {
+      value.verifierInputs = inputs;
+      write(root, manifest, JSON.stringify(value));
+      expect(task(undefined, ["--page-scope", manifest]).status).toBe(1);
+    }
   });
   it("a manifest omitting the independent page cannot clear inventory or behavior even after full static scan", () => {
     const { root, task, check, status } = fixture();
@@ -252,6 +353,38 @@ describe("scope supervision through public CLI", () => {
     const result = check("src/views/station", ["--page-verifier", "checks/verify.cjs"]);
     expect(result.report.summary.changeScope.unclassifiedCount).toBe(0);
     expect(status().pendingChecks.filter(id => id.startsWith("batch-page"))).toEqual([]);
+  });
+  it("honors a registered page that the user explicitly named outside a narrow root", () => {
+    const { root, task, check, status } = fixture();
+    const file = "checks/narrow.json";
+    write(root, "vite/plugins/shared/pages.ts", 'export const pages = [{name:"batching/index.vue",label:"配料站实绩管理"}];');
+    const manifest = { basis: "先检查工位目录", scanRoots: ["src/views/station"],
+      affectedPages: [{ path: "src/views/station", expectation: "查询成功显示提示" }], excludedPages: [] };
+    write(root, file, JSON.stringify(manifest));
+    const prompt = "统一给工位页面添加查询反馈，包括独立配料站";
+    const planned = task(prompt, ["--page-scope", file]);
+    expect(planned.report.decision.changeScope.explicitPageWitnesses).toContainEqual({ page: "src/views/batching", witness: "配料站" });
+    expect(status().changeScopeVerification.outsideWitnesses).toEqual([{ page: "src/views/batching", witness: "配料站" }]);
+    expect(check("src/views/station", ["--page-verifier", "checks/verify.cjs"]).report.summary.changeScope.behavior.status).toBe("skipped");
+    manifest.excludedPages.push({ path: "src/views/batching", reason: "经确认独立配料站在另一个任务同期验收" });
+    write(root, file, JSON.stringify(manifest));
+    expect(task(prompt, ["--page-scope", file]).status).toBe(0);
+    expect(check("src/views/station", ["--page-verifier", "checks/verify.cjs"]).report.summary.changeScope.behavior.status).toBe("passed");
+  });
+  it("requires classification of outside pages with direct imports of a changed shared file", () => {
+    const { root, task, status } = fixture();
+    const file = "checks/narrow.json";
+    write(root, "tsconfig.json", '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}');
+    write(root, "src/views/batching/data.ts", 'import Workstation from "@/components/Workstation.vue";\nexport { Workstation };');
+    write(root, file, JSON.stringify({ basis: "只修改工位查询，但需留意共有组件",
+      scanRoots: ["src/views/station"], affectedPages: [{ path: "src/views/station", expectation: "手动查询成功有提示" }], excludedPages: [] }));
+    expect(task("统一给工位页面增加查询反馈", ["--page-scope", file]).status).toBe(0);
+    expect(status().changeScopeVerification.outsideWitnesses).toBeUndefined();
+    write(root, "src/components/Workstation.vue", "<template><div>New shared lookup</div></template>");
+    expect(status().changeScopeVerification.outsideWitnesses).toEqual([
+      { page: "src/views/batching", witness: "直接引用 src/components/Workstation.vue" },
+    ]);
+    expect(status().pendingChecks).toContain("batch-page-inventory");
   });
   it("bounds returned candidates but keeps the complete local baseline", () => {
     const { root, task } = fixture();

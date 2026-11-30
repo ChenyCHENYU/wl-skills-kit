@@ -49,12 +49,13 @@ describe("可移植的分页查询组合函数", () => {
     const { list, pending, loading } = createList();
     const first = list.select();
     const second = list.select();
-    pending[0].resolve(response("旧", 100));
-    await first;
     expect(loading).toEqual([true, true]);
     expect(list.rows.value).toEqual([]);
-    pending[1].resolve(response("新", 3));
-    await second;
+    const current = response("新", 3);
+    pending[1].resolve(current);
+    await expect(second).resolves.toEqual(current);
+    pending[0].resolve(response("旧", 100));
+    await expect(first).resolves.toBeUndefined();
     expect(list.rows.value).toEqual([{ id: "新" }]);
     expect(list.summary.value).toEqual({ count: 3 });
     expect(list.page.value.total).toBe(3);
@@ -66,10 +67,39 @@ describe("可移植的分页查询组合函数", () => {
     const request = list.select();
     list.clear();
     pending[0].resolve(response("过期"));
-    await request;
+    await expect(request).resolves.toBeUndefined();
     expect(list.rows.value).toEqual([]);
     expect(list.page.value.total).toBe(0);
     expect(list.summary.value).toEqual({});
+    expect(loading).toEqual([true, false]);
+  });
+
+  it("更新回调等待期间被新查询替代时，旧调用方拿不到成功响应", async () => {
+    let finishOldUpdate;
+    const { list, pending, loading } = createList({
+      updated: () => list.rows.value[0]?.id === "旧"
+        ? new Promise((resolve) => { finishOldUpdate = resolve; })
+        : undefined,
+    });
+    const oldRequest = list.select();
+    pending[0].resolve(response("旧"));
+    await Promise.resolve();
+    const newRequest = list.select();
+    pending[1].resolve(response("新"));
+    await expect(newRequest).resolves.toEqual(response("新"));
+    finishOldUpdate();
+    await expect(oldRequest).resolves.toBeUndefined();
+    expect(list.rows.value).toEqual([{ id: "新" }]);
+    expect(loading).toEqual([true, true, false]);
+  });
+
+  it("清空后的迟到失败不再通过页面查询的回调提示", async () => {
+    const { list, pending, loading } = createList();
+    const oldRequest = list.select();
+    list.clear();
+    pending[0].reject(new Error("过期查询失败"));
+    await expect(oldRequest).resolves.toBeUndefined();
+    expect(list.rows.value).toEqual([]);
     expect(loading).toEqual([true, false]);
   });
 
@@ -153,7 +183,7 @@ describe("可移植的分页查询组合函数", () => {
     const deletion = list.selectAfterDeletion();
     const searching = list.search();
     pending[0].resolve(response("过期删除", 1));
-    await deletion;
+    await expect(deletion).resolves.toBeUndefined();
     expect(pending).toHaveLength(2);
     expect(list.page.value.current).toBe(1);
     pending[1].resolve(response("搜索"));

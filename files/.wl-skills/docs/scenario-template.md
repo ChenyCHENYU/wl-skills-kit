@@ -21,6 +21,7 @@
 | `kind` / `schemaVersion` | 固定 `wl-scenario` / `1` |
 | `templateId` / `domain` / `matchHints` | 模板层标识与命中提示（编译忽略） |
 | `pattern` / `renderTrack` | 模式注册表键 + 轨道（codegen / runtime），必须与注册表一致 |
+| `renderRevision` | 可选的产物版本。缺省或 `1` 使用既有输出。codegen 的 `2` 启用首屏失败恢复、表单标签和已修复的生成细节。 |
 | `page` / `pageId` / `dir` | 页面中文名 / 项目内稳定唯一 ID / 输出目录 |
 | `serviceShort` / `resourceName` / `apiConfig` | API 路径推导（`/{service}/{resource}/{op}`）或显式覆盖 |
 | `treeResource` | tree-list：树资源名（推导 `/{service}/{treeResource}/tree`） |
@@ -45,6 +46,10 @@
 - **渲染产物禁止手改**：改动需求必须改 JSON 后重新 render；`scenario verify` 逐字节比对兜底（执行器登记见 `kit-internal/rule-coverage.md`）
 
 ## 双轨产物
+
+`scenario verify` 依据输入 JSON 选择生成版本，并对对应产物逐字节核对。新版列表模板与 `scenario from-spec` 产生的 codegen JSON 写入 `renderRevision: 2`，已有场景可在确定需要升级时显式改为 `2`，预览生成文件后再确认写入。`scenario extract` 从生成标记恢复版本，优先保留原表格 CID。
+
+列表、树表和主从表的版本 `2` 在挂载阶段接住已由请求层反馈的失败，并恢复表格加载状态。配置中的普通查询和自定义动作仍走各自的调用入口。runtime 场景的请求与加载生命周期由项目提供的渲染器负责。
 
 ### codegen 轨（pattern: list 已实现）
 

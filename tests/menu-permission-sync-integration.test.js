@@ -15,6 +15,7 @@ async function startBackend() {
     actions: [],
     domainData: null,
     writes: [],
+    reads: [],
     assignableFails: false,
     permissionTree: null,
   };
@@ -25,7 +26,8 @@ async function startBackend() {
       const url = new URL(request.url, "http://localhost");
       const body = raw ? JSON.parse(raw) : null;
       const key = `${request.method} ${url.pathname}`;
-      if (request.method !== "GET") state.writes.push({ key, body });
+      if (request.method === "GET") state.reads.push(key);
+      else state.writes.push({ key, body });
       const routed = routeRequest(state, key, body);
       response.setHeader("Content-Type", "application/json");
       response.end(JSON.stringify(routed?.__envelope || { code: 2000, data: routed }));
@@ -79,7 +81,10 @@ function routeWriteRequest(state, key, body) {
   }
   if (key === "PUT /system/menu/update") {
     const target = state.menus.find((menu) => menu.id === body.id);
-    if (target && !state.ignoreOrderWrite) Object.assign(target, body);
+    if (target && !state.ignoreOrderWrite) {
+      Object.assign(target, body, state.menuUpdateResponseChanges);
+      state.afterMenuUpdate?.(state.menus);
+    }
     return target || null;
   }
   return null;
@@ -150,6 +155,85 @@ describe("menu planHash workflow", () => {
     const result = await menuSync.handleMenuUpsert({ ...args, confirmApply: true, planHash: preview.structuredContent.planHash }, backend.config);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({ ok: false, state: "partial", orderVerification: { passed: false, mismatches: ["menu-1"] } });
+  });
+  it("orderOnly detects collateral name, icon and visibility changes even when order persisted", async () => {
+    const backend = await startBackend();
+    backend.state.menus.push({ id: "menu-1", menuName: "配料站", orderNum: 5, icon: "list", hidden: false, useCache: 1, common: 2, editMode: false });
+    const args = { orderOnly: true, items: [{ id: "menu-1", orderNum: 1 }] };
+    const preview = await menuSync.handleMenuUpsert(args, backend.config);
+    backend.state.menuUpdateResponseChanges = { menuName: "被重命名", icon: "", hidden: true, useCache: 2, common: 1, editMode: true };
+    const result = await menuSync.handleMenuUpsert({ ...args, confirmApply: true, planHash: preview.structuredContent.planHash }, backend.config);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ ok: false, state: "partial", orderVerification: {
+      checked: true, passed: false, mismatches: ["menu-1"], differences: [{ id: "menu-1", fields: ["menuName", "icon", "useCache", "common", "hidden", "editMode"] }],
+    } });
+    expect(result.text).toContain("菜单排序回查发现字段异常");
+    expect(backend.state.menus[0].orderNum).toBe(1);
+    expect(backend.state.writes).toHaveLength(1);
+  });
+  it("orderOnly accepts equivalent API representations of known menu fields", async () => {
+    const backend = await startBackend();
+    backend.state.menus.push({ id: "menu-1", menuName: "配料站", orderNum: 5, icon: "", permission: null, hidden: 0, useCache: 1, common: 2, editMode: true });
+    const args = { orderOnly: true, items: [{ id: "menu-1", orderNum: 1 }] };
+    const preview = await menuSync.handleMenuUpsert(args, backend.config);
+    backend.state.menuUpdateResponseChanges = { orderNum: "1", icon: null, permission: "", hidden: "false", useCache: "1", common: "2", editMode: "1" };
+    const result = await menuSync.handleMenuUpsert({ ...args, confirmApply: true, planHash: preview.structuredContent.planHash }, backend.config);
+    expect(result.structuredContent).toMatchObject({ ok: true, orderVerification: { checked: true, passed: true, mismatches: [] } });
+    expect(result.structuredContent.orderVerification.differences).toBeUndefined();
+    expect(backend.state.writes).toHaveLength(1);
+  });
+  it("orderOnly reports changed, missing and newly visible siblings as separate observations", async () => {
+    const backend = await startBackend();
+    backend.state.menus.push(
+      { id: "target", parentId: "affected-parent", menuName: "配料站", orderNum: 5 },
+      { id: "renamed", parentId: "affected-parent", menuName: "库存", orderNum: 6, hidden: false },
+      { id: "removed", parentId: "affected-parent", menuName: "旧菜单", orderNum: 7 },
+      { id: "moved", parentId: "affected-parent", menuName: "调组菜单", orderNum: 8 },
+      { id: "outside", parentId: "another-parent", menuName: "不同组", orderNum: 9 },
+    );
+    const args = { orderOnly: true, items: [{ id: "target", orderNum: 1 }] };
+    const preview = await menuSync.handleMenuUpsert(args, backend.config);
+    expect(preview.structuredContent).not.toHaveProperty("siblingBaseline");
+    backend.state.afterMenuUpdate = (menus) => {
+      Object.assign(menus.find(menu => menu.id === "renamed"), { menuName: "已重命名", hidden: "true" });
+      menus.splice(menus.findIndex(menu => menu.id === "removed"), 1);
+      menus.find(menu => menu.id === "moved").parentId = "another-parent";
+      menus.find(menu => menu.id === "outside").menuName = "不在本次范围";
+      menus.push({ id: "appeared", parentId: "affected-parent", menuName: "回查出现" });
+    };
+    const result = await menuSync.handleMenuUpsert({ ...args, confirmApply: true, planHash: preview.structuredContent.planHash }, backend.config);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ ok: false, state: "partial", orderVerification: {
+      checked: true, passed: false, mismatches: [], checkedParentIds: ["affected-parent"], untargetedDrift: [
+        { id: "renamed", parentId: "affected-parent", kind: "changed", fields: ["menuName", "hidden"] },
+        { id: "removed", parentId: "affected-parent", kind: "missing" },
+        { id: "moved", parentId: "affected-parent", kind: "changed", fields: ["parentId"] },
+        { id: "appeared", parentId: "affected-parent", kind: "appeared" },
+      ],
+    } });
+    expect(result.text).toContain("变化原因尚未确认");
+    expect(backend.state.menus[0].orderNum).toBe(1);
+    expect(backend.state.writes).toHaveLength(1);
+    expect(backend.state.reads.filter(key => key === "GET /system/menu/getMenuTreeByDomainId")).toHaveLength(3);
+  });
+  it("orderOnly leaves untouched parents out of the comparison and accepts equivalent sibling values", async () => {
+    const backend = await startBackend();
+    backend.state.menus.push(
+      { id: "target", parentId: "affected-parent", menuName: "配料站", orderNum: 5 },
+      { id: "same", parentId: "affected-parent", menuName: "同组", orderNum: 6, hidden: false, icon: "" },
+      { id: "outside", parentId: "another-parent", menuName: "不同组", orderNum: 9 },
+    );
+    const args = { orderOnly: true, items: [{ id: "target", orderNum: 1 }] };
+    const preview = await menuSync.handleMenuUpsert(args, backend.config);
+    backend.state.afterMenuUpdate = (menus) => {
+      Object.assign(menus.find(menu => menu.id === "same"), { orderNum: "6", hidden: 0, icon: null });
+      menus.find(menu => menu.id === "outside").menuName = "独立调整";
+    };
+    const result = await menuSync.handleMenuUpsert({ ...args, confirmApply: true, planHash: preview.structuredContent.planHash }, backend.config);
+    expect(result.structuredContent).toMatchObject({ ok: true, state: "completed", orderVerification: { checked: true, passed: true, mismatches: [], checkedParentIds: ["affected-parent"] } });
+    expect(result.structuredContent.orderVerification.untargetedDrift).toBeUndefined();
+    expect(backend.state.writes).toHaveLength(1);
+    expect(backend.state.reads.filter(key => key === "GET /system/menu/getMenuTreeByDomainId")).toHaveLength(3);
   });
   it("预览零写入，线上漂移使旧 planHash 失效，重新预览后可写入", async () => {
     const backend = await startBackend();
