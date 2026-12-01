@@ -13,7 +13,7 @@ pnpm exec wl-skills check
 
 ## 本地连接信息
 
-当前默认配置在 `.wl-skills/config/kit-sync.local.json`；旧项目 `.wl-skills/skills/sync/env.local.json` 仍可兼容读取。两者同时存在时使用 compact 路径，不复制第二份凭据。模板会说明需要填写的字段：
+当前配置在 `.wl-skills/config/kit-sync.local.json`。已有菜单、字典等工具可兼容读取旧 `.wl-skills/skills/sync/env.local.json`，以新路径优先。审批流连接使用新路径和 `flowTemplate` 配置节，具体字段见 [审批流接入](../skills/sync/approval-flow/USAGE.md)。模板会说明基础字段。
 
 ```json
 {
@@ -35,4 +35,4 @@ pnpm exec wl-skills check
 3. 需要写入时，先查询、预览具体 planHash，确认后由原工具写前重查并写后回查；显示失败、未验证或缺配置就停止相应写入，不从工具名称猜“已成功”。
 4. 在同 runId 的 `status` 查看工具执行、后验检查、缺失项和证据新鲜度。菜单排序、批量范围另见 [范围验收](change-scope.md)。
 
-本包不会因安装完成就保证所有宿主、模型或 VS Code 插件隐式触发。只读查询、计划、真正写入、业务效果必须分别验证。
+在同一实际项目检查宿主状态。出现多个编辑器时，给 `doctor-host --host` 传具体宿主，例如 `codex` 或 `zcode`。编辑器能发现入口、MCP 连接可用、这次任务实际调用了工具，分别用诊断、真实查询和执行回执核对。

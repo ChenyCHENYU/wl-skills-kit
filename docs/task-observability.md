@@ -1,35 +1,45 @@
-# 任务判定与真实检查回执
+# 任务判定与执行回执
 
-安装、宿主发现、AI 读取、路由选择、工具执行和检查成功是不同阶段。文件存在只证明静态就绪；模型声明不证明读取或执行。`doctor-host --host codex` 只诊断本包入口，宿主实际发现和读取保持 `unverified`。
+## 从判定到复验
+
+在已接入 Kit 的 PC 前端项目根目录运行。先看判定，再执行与本次目标匹配的检查。
 
 ```bash
-wl-skills route "修改页面文字" --target src --json
-wl-skills task "修改页面文字" --target src --json
-# 把上一步返回的 runId 用于实际工具
-wl-skills validate src/views/example --typecheck --run-id <runId>
-wl-skills status --run-id <runId> --json
+wl-skills route "修改页面文字" --target src/views/example --json
+wl-skills task "修改页面文字" --target src/views/example --run-id review-01 --json
+wl-skills validate src/views/example --run-id review-01 --json
+wl-skills status --run-id review-01 --json
 ```
 
-`route/explain` 只读；`task` 保存计划，尚未执行任何检查。同一用户任务在已安装且适用的包间复用 `--run-id` 或 `WL_TASK_RUN_ID`，各包只读写自己的 `.wl-skills/runs`，不要求安装未使用的兄弟包。请为每次新任务使用新 ID；每个工具结束和任务结束时简短报告 runId、执行状态、验证状态、真实检查范围及未验证项。
+`route` 和 `explain` 只读。`task` 保存计划并返回 `runId`。把这个 ID 传给实际 CLI 或 MCP 操作，复验也沿用它。各适用包可以共享 ID，分别持有自己的记录。Kit 的记录位于 `.wl-skills/state/kit/runs/`。
 
-判定包括 `matched`、`baseline`、`ambiguous`、`gap`、`not-applicable`、`needs-context`。普通相关修改使用基础规范；缺本包 canonical Skill/规则资产返回 `gap`、`ready:false`、`missingInputs`，保留 `routingStatus` 与选定技能。`--skill <未发布ID>` 和显式未支持专项请求报告能力缺口，而不是用基础规范掩盖。确定性路由覆盖已发布目录和明确列出的未支持意图，不能保证理解所有自然语言；遇到歧义/缺上下文须补充目标与意图，缺口只形成审阅建议，不自动增改技能。
+| 判定 | 下一步 |
+| --- | --- |
+| `matched` | 按返回的路径阅读选定 Skill 和规范。 |
+| `baseline` | 按返回的基础规范处理。 |
+| `ambiguous`、`needs-context` | 补充意图、对象或目标路径，重新判定。 |
+| `gap` | 查看 `missingInputs` 或显式能力缺口。修复缺少的资产或改用已证实适用的能力。 |
+| `not-applicable` | 按目标项目实际适用的工具工作。 |
 
-每条真实 CLI/MCP 回执分开记录 `executionStatus` 与 `validationStatus`：退出零只代表工具完成；没有检查则 `unverified`，错误为 `failed`，相关检查跳过/人工复核/范围缺口为 `partial` 或 `unverified`。明确不适用单独标识。实际执行器的 `checkedFiles` 才证明处理过的文件；输入目录快照不当作全目录覆盖。未报告检查文件的工具保留范围未知，不把工具运行当作业务规范通过。
+以“帮我生成”为例，只有动作，仍需补充对象。“生成管理列表页”带有页面对象，可表示页面生成意图。路由条件来自 `task-map.json`，公开目录的 `inventory.skills[].triggerCondition` 和 [Skill 注册表](../files/.wl-skills/skills/_registry.md) 可供核对。
 
-状态核对源码、规则、配置、任务所需资产及包版本快照，编辑后旧证据标记 stale，须复检。重复同工具+同目标按开始时间选最新回执；未解决的计划缺口和未覆盖目标不能报 overall passed。
+## 每条证据说明什么
 
-安装会生成本包独有 `.agents/skills/wl-skills-kit/SKILL.md` 薄适配器，先判定，再按需读 selected canonical Skill 与标准。现有 editor 入口也提示同样流程，安装/更新/清理继续遵守各自 manifest 所有权；没有归属证据不会接管用户内容。宿主是否重新索引新入口须由真实宿主确认，CLI 不伪造宿主事件。
+| 回执或操作 | 可核对的结论 |
+| --- | --- |
+| `doctor-host --host codex` | 静态检查本地入口。宿主是否发现 Skill 和模型是否读取需要宿主侧证据。 |
+| `executionStatus` | 工具是否完成、失败或处于其他执行状态。 |
+| `validationStatus` | 实际检查是否通过、失败、部分验证、未验证或过期。缺检查、缺范围和缺输入时按显示的待办补齐。 |
+| `checkedFiles` | 实际执行器记录的文件覆盖。任务输入和目录快照用来描述范围。 |
+| `backend-query`、`backend-preview`、`backend-apply`、`backend-postverify` | 分别对应查询、预览、写入和写后回查。审批流、菜单、字典等按实际工具可提供的证据记录。 |
+| `stale` | 相关输入、规则、配置、资产或工具版本有变化，需按当前状态复验。 |
 
-Kit Vite 插件显式配置后在 serve/build 生效，并对范围内 `.vue/.ts/.scss` 热更新去抖检查所属 index.vue 页面；`watch:false` 可关闭热更新。只运行 AST，完整 validate 和项目 typecheck 不因此通过。解析器不可用或零适用页面打印 skipped；构建 error 阻断，开发警告仍记录 failed 检查。
+CLI JSON 和 MCP `structuredContent` 提供机器可读结果，MCP `_meta.wlExecution` 提供该次执行的回执索引。编排协议顶层 `ok` 表示请求处理结果，执行和验证各读对应的回执字段。汇报时说明实际工具、`runId`、检查范围、结果和待验证项。审批流回读覆盖配置字段，运行态审批和回调需要独立证据。[MCP 工具与确认条件](./mcp-tool-risk-matrix.md) · [页面结果分页](./result-reading.md)
 
-当前验证回执覆盖 validate / Vite AST 与本包 MCP；其他 CLI 生成、同步、模板操作继续返回既有产物与日志，不自动等同于业务约束验证。未由执行器报告实际文件的操作，其检查范围明确未知；不能用输入目录快照或成功退出补造文件覆盖。
+若目标是页面入口 `src/views/example/index.vue`，可直接传给 `validate`。`requestedTarget` 保留输入，`scanPath` 显示实际所属页面，`checkedFiles` 单列。普通组件文件应明确提供页面目录。静态检查、Vite 插件 AST 检查与可选类型检查各有独立覆盖范围。
 
-`validate src/views/example/index.vue --json --run-id <id>` 可以沿用任务的文件目标。校验器只处理该入口所属页面，返回 `requestedTarget` 与实际页面目录 `scanPath`，真实检查文件单独记录。普通组件文件或其他非入口文件不猜页面归属；应明确指定页面目录。此类目标错误或执行异常返回 JSON 失败与 `executionStatus=failed`，未检查内容保持未验证，不能以清理分支的成功收尾覆盖异常。
+## 编排器接入
 
-泛生成触发词还必须满足 `task-map.json.triggerConditions` 的 PC 页面对象或目标条件。无目标的“帮我生成诗歌”不会进入页面生成，“帮我生成旅游管理列表页”仍选择页面技能；只说“帮我生成”需要补充对象或页面目标。目标证据只参与相关生成词的判定，不会让普通 Vue 文件修改自动选中 `page-codegen`。`protocol describe.inventory.skills[].triggerCondition` 与生成的 `_registry.md` 公开同一条件。
-
-## 稳定协议执行
-
-编排层先调用 `protocol request` 的 `task`，再发送 `operation: "execute"`、当前项目绝对 `projectRoot`、同一 `runId`、`executorId: "validate"` 与 `parameters.targets`。Kit 的文件目标必须为页面 `index.vue`，原校验器处理其所属页面并记录实际文件范围。请求的执行器必须在当前状态的 `integration.allowedExecutors` 内；目标不能扩大，参数按目录 Schema 校验。解释、规划、禁止检查、未接入/移动项目、缺口、计划过期与已知版本漂移不会启动执行器。
-
-执行接线只保留本包参数映射，复用原 validate CLI，不复制规则或检查器。业务文件只读，原执行器仍写本包真实回执；返回 `result.execution` 和重新回查的 `result.integration`。调用 `ok=true` 不等于检查通过，非零退出、取消信号、实际文件和未验证项须如实展示。稳定接口使本包新版本不要求适配器或兄弟包同步修改；宿主/模型的实际读取和展示仍需独立证据。
+1. 用 `wl-skills protocol describe` 获取能力与执行器目录，再通过 `protocol request --input-file <request.json>` 发送 `task`。
+2. 从任务或状态回执的 `integration.allowedExecutors` 选执行器。Kit 页面校验使用 `executorId: "validate"`、绝对 `projectRoot`、相同 `runId` 和 `parameters.targets`。请求受当前任务范围和参数 Schema 约束。
+3. 查看 `result.execution` 和复查的 `result.integration`。审批流使用已公开的 `flow` CLI 或 `wls_flow_*` MCP 工具，与页面校验执行器共用任务 ID 的关联方式。

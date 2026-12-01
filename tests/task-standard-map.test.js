@@ -61,4 +61,20 @@ describe("canonical task standard mapping", () => {
     expect(ambiguous.status).toBe("ambiguous");
     expect(ambiguous.selectedSkills).toEqual([]);
   });
+
+  it.each([
+    ["生成审批流模板", "flow-template-generate"], ["校验审批流模板", "flow-template-validate"],
+    ["对比审批流模板", "flow-template-diff"], ["查询审批流模板", "backend-query"],
+    ["部署审批流模板", "backend-preview"], ["生成审批流模板然后部署", "backend-preview"],
+  ])("routes %s independently of page checks", (task, check) => {
+    const decision = decideTask({ task, targets: [] });
+    expect(decision.selectedSkills).toEqual(["approval-flow"]);
+    expect(decision.baselineRules).toEqual([]);
+    expect(decision.requiredChecks).toEqual([check]);
+  });
+
+  it("keeps an approval-template page and a negated flow outside the platform workflow", () => {
+    expect(decideTask({ task: "创建审批流模板管理页面" }).selectedSkills).toEqual(["page-codegen"]);
+    expect(decideTask({ task: "不要部署审批流模板，只创建菜单" }).selectedSkills).toEqual(["menu-sync"]);
+  });
 });

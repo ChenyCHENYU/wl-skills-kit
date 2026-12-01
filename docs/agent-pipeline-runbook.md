@@ -1,242 +1,54 @@
-# Agent Pipeline 运行手册
+# 页面交付工作流
 
-> **版本基线**：wl-skills-kit v2.19.0
-> **定位**：给 AI 编辑器、团队成员和 CI 统一一套可追踪、可回退、可复扫的 Agent Pipeline 执行方法。
+先定位实际项目和目标，再选择本次用得上的能力。页面实现、平台配置和结果验证分别核对，因此一次任务可以只做其中一步。[项目适用范围](project-scope.md)
 
----
+## 从目标选入口
 
-## 1. 核心目标
+| 当前任务 | 怎么做 | 验收结果 |
+| --- | --- | --- |
+| 有原型或截图 | 识别页面、字段和交互，核对接口事实，再生成或修改页面。 | 界面、字段和交互能追溯到原始需求。 |
+| 有详细设计 | 先提取已明确的业务规则和验收条件，接口未知项与后端对齐后实现。 | `api.md` 与页面实际调用一致。 |
+| 只有口述需求 | 先明确数据来源、交互和可验收目标。按项目约定使用 mock 或真实接口。 | 产物标明已接真实接口、mock 或待联调。 |
+| 接手旧项目 | 用 `snapshot` 或代码扫描定位目标，先审计范围，再预览确定性机械修复。 | 扫描范围、改动文件、复扫结果和仍需判断的项可核对。 |
+| 复用成熟页面 | 用 `template search` 找相似蓝图。对现有项目用 `template mirror` 提取证据，有确定性生成需求时显式选择 `scenario`。 | 领域资料、业务实现和可重放的场景输入可分别核对。 |
+| 需要补齐平台配置 | 从实际环境查询。按各工具预览、确认、应用、回读。 | 有真实目标、计划和回读，同一 `runId` 可追踪。 |
 
-Agent Pipeline 不是让 AI 一次性自动做完所有事，而是把复杂任务拆成可验证步骤：
+输入格式分别见 [原型](input-spec-prototype.md)、[详设](input-spec-detailed-design.md)、[API 契约](input-spec-api.md) 与 [页面镜像和旧 page-spec](input-spec-page-spec.md)。菜单、字典、权限和审批流的独立操作见 [平台配置](business-closure-playbook.md)。
 
-```text
-项目感知 → Skill 调度 → 生成/同步/修复 → 本地校验 → 人工确认 → 复扫闭环
+## 页面实现与复扫
+
+1. **判定任务。** 用 `task` 记录项目、目标、Skill 和规则，按回执读取实际资源。场景不匹配时查看 `needs-context` 或 `gap` 的具体缺项。
+2. **实现变更。** 沿用项目已有的表格技术、目录和组件。普通页面的业务定义维护在 `data.ts`；已接入场景生成的页面继续使用现有的场景输入与回放验证。
+3. **跑实际检查。** 对页面目录运行 `validate`，按项目需要执行类型、构建或浏览器交互测试。批量改动先声明共享组件与独立页面的覆盖清单。[范围验收](../files/.wl-skills/guides/change-scope.md)
+4. **汇总证据。** 同一 `runId` 查看实际工具、范围、未完成项和证据新鲜度。交付报告可引用原始回执，避免再复制一份可能过期的执行结果。[读懂结果](result-reading.md)
+
+```sh
+RUN_ID=order-delivery
+pnpm exec wl-skills task "审查订单页面实现" --target src/views/orders --run-id "$RUN_ID" --json
+pnpm exec wl-skills validate src/views/orders --run-id "$RUN_ID" --json
+pnpm exec wl-skills status --run-id "$RUN_ID" --json
 ```
 
-每一步都必须有：
+将 `src/views/orders` 换成项目实际目录。`--typecheck` 依赖项目配置的类型检查器。已接入 UI 包时可使用 `doctor-ui` 查接入完整性，样式与交互则按实际 UI 规则和组件运行结果验证。
 
-- **输入**：用户需求、原型、详设、报告或文件路径
-- **动作**：触发的 Skill、CLI 或 MCP Tool
-- **输出**：文件、报告、后端数据或检查结果
-- **确认点**：是否涉及写文件、写后端或外部推送
-- **下一步**：`next_suggest`
+## 专项任务
 
----
+### 变更环境配置
 
-## 2. 标准链路
+`standard-env scan` 先识别现状。明确 Profile、模块名和联调地址后生成计划，审核受影响配置再执行 `apply --confirm`，最后运行 `verify`。项目支持真实构建时可追加 `--build`。环境文件受运维或其他团队管理时，先核对项目授权范围。[环境配置指南](../files/.wl-skills/skills/ops/standard-env-config/SKILL.md)
 
-### 2.1 原型到页面
+### 沉淀领域经验
 
-```text
-prototype-scan
-→ business-doc-extract（可选，资料达模块级时建议）
-→ api-contract
-→ page-codegen
-→ validate-page
-→ convention-audit
-→ code-fix（可选）
-→ convention-audit 复扫
-```
+先用 `snapshot` 和 `template search` 看项目与目录摘要。需要保留真实页面实现时先做 `template mirror` 预览，按归属确认落盘。共享蓝图先做 `template audit` 检查脱敏、依赖证据和复用条件，再按通用、领域或项目私有范围归档。复用时保留项目原规范，并用实际编译与交互测试补证。[模板与场景使用](../files/.wl-skills/guides/usage.md)
 
-适用场景：有 Axure、截图、详设、page-spec 或较完整口述需求。
+## 失败后从哪一步继续
 
-### 2.2 口述需求到可运行页面
+| 观察到的结果 | 处理方式 |
+| --- | --- |
+| 计划缺输入或目标不清 | 补齐当前 Skill 所需事实，重新判定。 |
+| 页面校验失败 | 按回执行号修复，再检查同一范围。项目依赖缺失时先处理环境。 |
+| 证据过期 | 针对改动后的文件或配置复扫，保留旧记录供追溯。 |
+| 写后回读不同或结果未知 | 先查询平台现状，根据实际差异重新预览。 |
+| 环境变更验证失败 | 查看工具报告、备份与实际文件状态，修正或回退本次涉及的配置后复验。 |
 
-```text
-page-codegen
-→ validate-page
-→ doctor-ui（如接入 wl-skills-ui）
-→ convention-audit
-```
-
-适用场景：用户只描述“做个页面”“先 mock 能跑”。
-
-### 2.3 存量项目体检
-
-```text
-wls_code_scan
-→ wls_git_log_extract
-→ convention-audit
-→ code-fix（仅修明确可自动修复项）
-→ validate / validate-page
-→ convention-audit 复扫
-```
-
-适用场景：接手存量模块、评估规范偏差、准备重构。
-
-### 2.4 菜单/字典/权限闭环
-
-```text
-page-codegen 产出 SYS_* 报告
-→ query 类 MCP Tool 获取现状
-→ 展示差异和写入计划
-→ 用户确认
-→ upsert / sync 类 MCP Tool
-→ route_check / validate_page / convention-audit 复扫
-```
-
-适用场景：页面已生成，需要同步后台菜单、字典、角色授权或动作权限。
-
-字典链路必须前置统一枚举模型：原型/详设/api.md 中都使用 `dictCode + dictName + items[{ value, label }]`。其中 `value` 入库为 `strKey`，`label` 入库为中文 `strValue`；`strValueCode` 由 MCP 按线上规则自动生成。不要把字典明细误建成业务模块，也不要让 AI 猜测字典编码命名风格。
-
-### 2.5 存量子应用标准环境迁移
-
-```text
-wls_standard_env_scan
-→ 明确完整 Profile、moduleName、本地联调参数
-→ wls_standard_env_apply（仅生成计划）
-→ 用户确认五套地址和文件计划
-→ wls_standard_env_apply(confirmApply: true)
-→ wls_standard_env_verify(runBuild: true)
-→ 二次计划确认 no-op
-```
-
-适用场景：旧网关、旧 `172 + 9000` 或自定义 Vite 子应用迁移为单 `.env`、五环境、三开发模式和模块化配置。新项目直接从最新模板创建，后端环境配置不在本链路内。
-
-### 2.6 低 token 项目感知与领域模板沉淀
-
-```text
-wls_project_snapshot
-→ wls_template_search（先查重，只返回摘要）
-→ wls_template_extract（默认预览）
-→ wls_template_audit（脱敏与质量门禁）
-→ 人工 review 和 universal/domain/project-private 分层
-→ wls_template_diff（后续结构演进）
-```
-
-适用场景：从成熟项目中提取可复用页面模式。默认不把完整源码或模板库放入 AI 上下文；只有选中候选后才读取完整 Blueprint 或必要的局部源码。
-
----
-
-## 3. Pipeline 运行报告
-
-建议每次复杂任务生成：
-
-```text
-.wl-skills/reports/PIPELINE_RUN_YYYYMMDD_HHmm.md
-```
-
-报告字段：
-
-| 字段 | 说明 |
-|---|---|
-| 用户目标 | 原始需求摘要 |
-| 触发 Skill | 实际执行的 Skill 列表 |
-| 必读规范 | 已加载的 standards 文件 |
-| 调用工具 | CLI/MCP Tool 调用清单 |
-| 输入产物 | 原型、详设、api.md、审计报告等 |
-| 输出产物 | 新增/修改文件、报告、后端同步摘要 |
-| 风险项 | 需要人工 review 或后续治理的问题 |
-| 人工确认点 | 写文件、调接口、授权覆盖、外部推送等 |
-| 复扫结果 | validate、doctor-ui、route_check、convention-audit 结果 |
-| next_suggest | 下一步建议 |
-
----
-
-## 4. Agent 输出规范
-
-每个阶段完成后，Agent 必须输出：
-
-```text
-## 完成摘要
-- 产物：{output_file}
-- 关键数据：{counts / changed files / backend ids}
-- 风险：{manual review items}
-
-## 建议下一步
-- next_suggest：{skill-name / cli / mcp tool}
-- 原因：{why}
-- 是否需要用户确认：是/否
-```
-
-涉及以下动作时，`是否需要用户确认` 必须为“是”：
-
-- 写源码文件
-- 写前端环境配置文件与可识别的 Vite/运行时配置
-- 修改 `.wl-skills/reports/` 基线
-- 调用后端写接口
-- 覆盖角色授权
-- 推送飞书/外部通知
-- 发版、提交、推送远端
-
----
-
-## 5. 推荐验证组合
-
-### 本地页面质量
-
-```bash
-pnpm dlx @agile-team/wl-skills-kit validate
-pnpm dlx @agile-team/wl-skills-kit validate-page src/views/xxx/yyy
-pnpm dlx @agile-team/wl-skills-kit doctor-ui
-```
-
-### MCP 项目感知
-
-```text
-wls_project_snapshot({ scanPath: "src/views", limit: 200 })
-wls_code_scan({ path: "src/views" })
-wls_route_check({ path: "src/views" })
-wls_git_log_extract({ n: 20 })
-wls_template_search({ domain: "produce", scene: "list", minQuality: 70 })
-```
-
-### 标准环境配置
-
-```text
-wls_standard_env_scan()
-wls_standard_env_apply({ profile: "walsin", moduleName: "safe" })
-wls_standard_env_apply({ profile: "walsin", moduleName: "safe", confirmApply: true })
-wls_standard_env_verify({ profile: "walsin", runBuild: true })
-```
-
-### 发布前自检
-
-```bash
-node --check bin/wl-skills.js
-node --check mcp/server.js
-node --check mcp/tools/projectTools.js
-npm pack --dry-run
-git diff --check
-```
-
----
-
-## 6. 回退策略
-
-- **单步失败**：只重跑当前 Skill 和后续步骤，不从头重跑。
-- **页面生成不满意**：保留 `api.md`，重跑 `page-codegen`。
-- **审计修复不满意**：回退源码 diff，保留审计报告。
-- **菜单/字典同步异常**：基于报告和后台查询结果人工校正，再重跑 query 类工具验证。
-- **权限授权异常**：优先重新确认全量 `menuIds`，并显式传 `confirmFullReplace: true` 后再执行覆盖式授权。
-- **环境配置写入异常**：工具会在静态验证失败时自动回滚；需要人工恢复时使用 `.git/wl-skills/standard-env/` 或输出的系统临时备份，再重新生成计划。
-
----
-
-## 7. 与 wl-skills-ui 的协作
-
-当业务项目接入 `@agile-team/wl-skills-ui` 时，Pipeline 需要额外检查：
-
-- design tokens 是否引入
-- styles preset 是否引入
-- `installCommonPreset()` 是否调用
-- 页面列定义是否使用 `defineColumns()`
-- 操作列是否使用 `renderOps()`
-
-推荐步骤：
-
-```text
-page-codegen
-→ doctor-ui
-→ validate-page
-→ convention-audit
-```
-
----
-
-## 8. 当前不建议自动化的事项
-
-- 不建议让 Agent 自动执行 R3/R4 MCP Tool。
-- 不建议自动合并规范自演化结论。
-- 不建议直接启动 Multi-Agent 编排框架。
-- 不建议把 sale/produce 等领域专属流程塞入主包，成熟后应拆为独立领域包。
+涉及对外推送、远端业务写入、全量权限覆盖或发布时，核对相应确认点及实际执行结果。[风险与授权](mcp-tool-risk-matrix.md)

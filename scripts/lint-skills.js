@@ -40,6 +40,7 @@ const SYNC_SKILLS = [
   "sync/menu-sync/SKILL.md",
   "sync/dict-sync/SKILL.md",
   "sync/permission-sync/SKILL.md",
+  "sync/approval-flow/SKILL.md",
 ];
 
 // 有写操作的 core / ops Skill，需要 Pre-flight + standards 引用

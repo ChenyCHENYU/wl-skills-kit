@@ -22,6 +22,12 @@
       ]
     },
     {
+      "id": "frontend.approval-flow-template",
+      "intents": ["generate", "validate", "compare", "query", "preview", "confirmed-apply"],
+      "inputs": ["project-approval-flow-spec", "platform-template", "project-flow-connection"],
+      "outputs": ["candidate-template", "validation-findings", "template-diff", "guarded-plan", "readback-evidence"]
+    },
+    {
       "id": "frontend.task-observability",
       "intents": [
         "route",

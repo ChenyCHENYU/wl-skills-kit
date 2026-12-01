@@ -55,6 +55,7 @@ const {
   handleTemplateDiff,
   handleTemplateAudit,
 } = require("./tools/templateTools");
+const { flowToolDescriptors } = require("./tools/flow-template");
 
 const STRUCTURED_RESULT_SCHEMA = {
   type: "object",
@@ -101,6 +102,7 @@ const BLUEPRINT_RESULT_SCHEMA = {
 
 const DESCRIPTORS = [
   ...require("../lib/task-integration").taskToolDescriptors(),
+  ...flowToolDescriptors(),
   // ── menu ───────────────────────────────────────────────────────────
   {
     name: "wls_domain_query",
@@ -845,6 +847,8 @@ const RISK_PROFILES = Object.freeze({
 
 const TOOL_RISK_PROFILE = Object.freeze({
   wls_task: "writeLocalNonIdempotent", wls_route: "readLocal", wls_explain: "readLocal", wls_status: "readLocal", wls_doctor_host: "readLocal",
+  wls_flow_generate: "readLocal", wls_flow_validate: "readLocal", wls_flow_diff: "readLocal",
+  wls_flow_query: "readRemote", wls_flow_change: "writeRemoteDestructive", wls_flow_plan: "writeLocalIdempotent",
   wls_domain_query: "readRemote",
   wls_menu_query: "readRemote",
   wls_menu_upsert: "writeRemoteIdempotent",
@@ -890,7 +894,7 @@ function effectMetadata(descriptor) {
   const businessReadOnly = descriptor.observabilityAction || RISK_PROFILES[TOOL_RISK_PROFILE[descriptor.name]].readOnlyHint;
   const records = descriptor.observabilityAction ? descriptor.name === "wls_task" : true;
   return { wl: { businessReadOnly, businessIdempotent: RISK_PROFILES[TOOL_RISK_PROFILE[descriptor.name]].idempotentHint, recordsOwnReceipt: records,
-    sideEffects: records ? `${businessReadOnly ? "业务输入只读；" : "按工具原写入/确认边界；"}写本包任务计划或执行回执；resultCursor 续取只读已扫描结果`
+    sideEffects: records ? `${businessReadOnly ? "业务输入只读；" : "按工具原写入/确认边界；"}写本包任务计划或执行回执${descriptor.name === "wls_validate_page" ? "；resultCursor 续取只读已扫描结果" : ""}`
       : "无写入；不证明宿主已加载或执行检查" } };
 }
 

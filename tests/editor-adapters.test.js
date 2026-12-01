@@ -60,7 +60,7 @@ describe("Kilo Code 原生适配", () => {
   });
 
   it("keeps the complete registered catalog in the package without leaf skill copies", () => {
-    expect(skills).toHaveLength(13);
+    expect(skills).toHaveLength(14);
     expect(skills.map(skill => skill.canonicalPath).sort()).toEqual(registeredSkillPaths(FILES).map(source => `.wl-skills/${source}`).sort());
     expect([...configs.keys()].filter(key => key.endsWith("SKILL.md"))).toHaveLength(1);
   });

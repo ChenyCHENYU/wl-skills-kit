@@ -76,6 +76,10 @@
       "06",
       "07"
     ],
+    "approval-flow": [
+      "06",
+      "07"
+    ],
     "standard-env-config": [
       "01",
       "07"
@@ -244,6 +248,13 @@
       "同步权限",
       "权限码注册"
     ],
+    "approval-flow": [
+      "审批流模板",
+      "审批流程模板",
+      "部署审批流",
+      "审批流接入",
+      "审批流回调注册"
+    ],
     "code-fix": [
       "自动修复",
       "整改偏差",
@@ -407,6 +418,33 @@
         "角色(?:管理)?(?:页面|组件|列表)"
       ]
     },
+    "approval-flow": {
+      "domain": "backend-approval-flow",
+      "baselinePolicy": "own-domain",
+      "checks": [
+        "flow-template-generate",
+        "flow-template-validate",
+        "flow-template-diff",
+        "backend-query",
+        "backend-preview"
+      ],
+      "intentPatterns": [
+        "(?:部署|导入|发布|启用|停用|删除|写入|保存|更新参数|注册回调)[^，。；;\\n]{0,16}(?:审批流模板|审批流程模板|审批流|流程模板编码)",
+        "(?:审批流模板|审批流程模板)[^，。；;\\n]{0,16}(?:部署|导入|发布|启用|停用|删除|写入|保存|更新参数|注册回调)",
+        "(?:查询|查看|导出|获取|列出)[^，。；;\\n]{0,16}(?:审批流模板|审批流程模板|审批流回调注册)"
+      ],
+      "queryPatterns": [
+        "(?:查询|查看|导出|获取|列出)[^，。；;\\n]{0,16}(?:审批流模板|审批流程模板|审批流回调注册)"
+      ],
+      "localChecks": [
+        { "pattern": "(?:生成|构造)[^，。；;\\n]{0,16}(?:审批流模板|审批流程模板)", "check": "flow-template-generate" },
+        { "pattern": "(?:校验|验证|检查)[^，。；;\\n]{0,16}(?:审批流模板|审批流程模板)", "check": "flow-template-validate" },
+        { "pattern": "(?:比较|对比|比对)[^，。；;\\n]{0,16}(?:审批流模板|审批流程模板)", "check": "flow-template-diff" }
+      ],
+      "negativePatterns": [
+        "(?:审批流模板|审批流程模板)(?:管理)?(?:页面|组件|列表|表单)"
+      ]
+    },
     "standard-env-config": {
       "domain": "frontend",
       "baselinePolicy": "frontend",
@@ -460,6 +498,13 @@
     ]
   },
   "backendTools": {
+    "wls_flow_query": {
+      "kind": "query"
+    },
+    "wls_flow_change": {
+      "kind": "guarded-write",
+      "confirmation": "confirmApply"
+    },
     "wls_domain_query": {
       "kind": "query"
     },

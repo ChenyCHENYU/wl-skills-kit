@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * wl-skills-kit CLI v2.33.6
+ * wl-skills-kit CLI v2.34.0
  *
  * 命令:
  *   init      全量安装（默认，向后兼容）
@@ -326,6 +326,11 @@ if (!showHelp && !KNOWN_COMMANDS.has(command)) {
   process.exit(1);
 }
 
+if (showHelp && command === "flow") {
+  console.log(require("../lib/flow-template/cli").formatFlowHelp());
+  process.exit(0);
+}
+
 if (showHelp) {
   console.log(`
   wl-skills-kit v${PKG.version} — AI Skill 模板包
@@ -349,6 +354,7 @@ if (showHelp) {
     fix        确定性机械修复（agGrid、:deep、空白、末尾换行和表单开关），AI 无关
     standard-env 标准环境配置（scan/plan/apply/verify）
     contract   独立 API 契约（init/validate/compare/render/profile），不依赖 design 或 bd
+    flow       审批流模板（generate/validate/diff/query 等）；变更默认预览并支持回查
     component  标准业务组件（list/check/ensure），按需落盘且绝不覆盖
     template   页面蓝图（extract/validate/search/diff/audit）与领域镜像（mirror，从实现留存源码证据）
     snapshot   生成紧凑项目结构快照，供 AI/MCP 消费，避免逐页读取源码
@@ -3898,6 +3904,11 @@ switch (command) {
     break;
   case "contract":
     runContract();
+    break;
+  case "flow":
+    require("../lib/flow-template/cli").runFlowCli(args, TARGET_DIR).then((code) => {
+      process.exitCode = code;
+    });
     break;
   case "component":
     runComponent().catch((error) => {

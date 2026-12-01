@@ -7,7 +7,7 @@
 在实际项目根目录使用项目既有包管理器安装经评审的本地版本，再初始化。例如使用 pnpm：
 
 ```sh
-pnpm add -D --save-exact @agile-team/wl-skills-kit@<已确认版本>
+pnpm add -D --save-exact @agile-team/wl-skills-kit
 pnpm exec wl-skills init --hosts codex
 pnpm exec wl-skills doctor-host --host codex --json
 ```
@@ -23,10 +23,11 @@ pnpm exec wl-skills doctor-host --host codex --json
 ## 执行任务与验收
 
 ```sh
-pnpm exec wl-skills task "审计指定页面" --target src/views/example --run-id <任务ID> --json
+RUN_ID=example-audit
+pnpm exec wl-skills task "审计指定页面" --target src/views/example --run-id "$RUN_ID" --json
 # 按 notice 返回路径读取适用 Skill/规范，再执行任务。
-pnpm exec wl-skills validate src/views/example --run-id <任务ID> --json
-pnpm exec wl-skills status --run-id <任务ID> --json
+pnpm exec wl-skills validate src/views/example --run-id "$RUN_ID" --json
+pnpm exec wl-skills status --run-id "$RUN_ID" --json
 ```
 
 `task` 只建立计划；`route`、`explain` 不写计划。自然语言触发取决于宿主发现、技能启用和任务匹配，不能承诺每次自动触发。模型的 Pre-flight 声明用于沟通，实际执行、检查结果、遗漏与过期证据以同 runId 的工具回执为准。
@@ -42,7 +43,7 @@ pnpm exec wl-skills status --run-id <任务ID> --json
 技能路由和命令清单由当前包提供：
 
 ```sh
-pnpm exec wl-skills route "<任务>" --target <实际路径> --json
+pnpm exec wl-skills route "审计指定页面" --target src/views/example --json
 pnpm exec wl-skills protocol describe --json
 pnpm exec wl-skills --help
 ```
@@ -71,6 +72,7 @@ pnpm exec wl-skills clean --dry-run
 
 - [当前架构与维护边界](architecture.md)
 - [MCP 接入与验收](mcp-setup.md)
+- [审批流模板](../skills/sync/approval-flow/USAGE.md)
 - [批量页面与菜单排序范围验收](change-scope.md)
 
 使用问题和模板贡献联系 CHENY。历史演进查包根 `CHANGELOG.md` 和 `docs/version-history.md`，不把旧安装路径当作当前协议。

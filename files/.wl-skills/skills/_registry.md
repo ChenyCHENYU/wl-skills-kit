@@ -24,6 +24,7 @@ skills/
 ├── sync/                数据同步类（与后端联动）
 │   ├── menu-sync/
 │   ├── dict-sync/
+│   ├── approval-flow/
 │   └── permission-sync/  ✅ v2.3.6 激活
 │
 ├── ops/                 运维/构建类
@@ -55,6 +56,7 @@ skills/
 | menu-sync        | ✅ 启用 | `skills/sync/menu-sync/SKILL.md`        | `wls_menu_sync_from_report` / `wls_menu_query` / `wls_menu_upsert`                                                         | **创建菜单** / **注册菜单** / **同步菜单** / **补菜单** / **页面点击进不来** / **菜单打不开** |
 | dict-sync        | ✅ 启用 | `skills/sync/dict-sync/SKILL.md`        | `wls_dict_query` / `wls_dict_bootstrap` / `wls_dict_upsert`                                                                | **同步字典** / **全量字典发布** / **创建字典** / **缺少 dicts.ts** / **字典对比** / **字典审计** |
 | permission-sync  | ✅ 启用 | `skills/sync/permission-sync/SKILL.md`  | `wls_role_query` / `wls_role_upsert` / `wls_assignable_menus_query` / `wls_role_assign_menus` / `wls_action_query` / `wls_action_upsert` | **创建角色** / **角色管理** / **角色授权** / **给角色分配菜单** / **挂动作** / **添加动作按钮** / **同步权限** / **权限码注册** |
+| approval-flow | ✅ 启用 | `skills/sync/approval-flow/SKILL.md` | `wls_flow_generate` / `wls_flow_validate` / `wls_flow_diff` / `wls_flow_query` / `wls_flow_change` / `wls_flow_plan` | **审批流模板** / **审批流程模板** / **部署审批流** / **审批流接入** / **审批流回调注册** |
 | code-fix         | ✅ 启用 | `skills/ops/code-fix/SKILL.md`          | —                                                                                                                          | **自动修复** / **整改偏差** / **修复报告** / **规范整改** / **修复偏差** / **code fix** |
 | standard-env-config | ✅ 启用 | `skills/ops/standard-env-config/SKILL.md` | `wls_standard_env_scan` / `wls_standard_env_apply` / `wls_standard_env_verify`                                             | **标准环境配置** / **前端环境标准化** / **五套环境** / **本地联调** / **public联调** / **172迁移** / **9000迁移** / **华新环境** / **自定义环境 Profile** |
 
@@ -78,7 +80,7 @@ skills/
 11. **高风险 Skill 确认机制**：用户尚未明确授权具体写入范围时，以下 Skill 写入前必须确认；
     当前请求已经明确要求生成/修复及范围时，不重复询问本地写入。后端写入仍必须执行 query → planHash 预览 → 用户确认 → 写入：
     - `page-codegen`（会创建/覆盖文件；明确要求生成目标页面即视为已授权该范围）
-    - `menu-sync` / `dict-sync` / `permission-sync`（会调用后端接口写数据，始终需要计划确认）
+    - `menu-sync` / `dict-sync` / `permission-sync` / `approval-flow`（后端写入始终需要计划确认）
     - `code-fix`（会修改源码；明确要求修复具体范围即视为已授权该范围）
     - `standard-env-config`（会迁移前端环境与 Vite 配置；必须先扫描和计划，显式选择 Profile，确认后才能写入）
 12. **误触发防护**：当用户消息同时匹配 2+ Skill 且非明确流水线意图时，必须先输出“检测到多个可能的 Skill，您的意图是？”并列出候选，而不是自行决定
