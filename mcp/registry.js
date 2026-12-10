@@ -18,43 +18,40 @@
  *   - HANDLERS     工具名 → 描述符的映射，供 dispatchTool 查表
  */
 
-const {
-  handleDomainQuery,
-  handleMenuQuery,
-  handleMenuUpsert,
-  handleMenuDelete,
-  handleMenuSyncFromReport,
-} = require("./tools/menuSync");
-const { handleDictBootstrap, handleDictQuery, handleDictUpsert } = require("./tools/dictSync");
-const {
-  handleRoleQuery,
-  handleRoleUpsert,
-  handleRoleAssignMenus,
-  handleAssignableMenusQuery,
-  handleActionQuery,
-  handleActionUpsert,
-} = require("./tools/permissionSync");
-const {
-  handleCodeScan,
-  handleValidatePage,
-  handleDoctorUi,
-  handleRouteCheck,
-  handleGitLogExtract,
-  handleAuditReportPush,
-} = require("./tools/projectTools");
-const {
-  handleStandardEnvApply,
-  handleStandardEnvScan,
-  handleStandardEnvVerify,
-} = require("./tools/standardEnvTools");
-const {
-  handleProjectSnapshot,
-  handleTemplateExtract,
-  handleTemplateValidate,
-  handleTemplateSearch,
-  handleTemplateDiff,
-  handleTemplateAudit,
-} = require("./tools/templateTools");
+// Keep descriptors cheap and let admission run before loading an implementation.
+function lazyHandler(modulePath, handler) {
+  return (...args) => require(modulePath)[handler](...args);
+}
+
+const handleDomainQuery = lazyHandler("./tools/menuSync", "handleDomainQuery");
+const handleMenuQuery = lazyHandler("./tools/menuSync", "handleMenuQuery");
+const handleMenuUpsert = lazyHandler("./tools/menuSync", "handleMenuUpsert");
+const handleMenuDelete = lazyHandler("./tools/menuSync", "handleMenuDelete");
+const handleMenuSyncFromReport = lazyHandler("./tools/menuSync", "handleMenuSyncFromReport");
+const handleDictBootstrap = lazyHandler("./tools/dictSync", "handleDictBootstrap");
+const handleDictQuery = lazyHandler("./tools/dictSync", "handleDictQuery");
+const handleDictUpsert = lazyHandler("./tools/dictSync", "handleDictUpsert");
+const handleRoleQuery = lazyHandler("./tools/permissionSync", "handleRoleQuery");
+const handleRoleUpsert = lazyHandler("./tools/permissionSync", "handleRoleUpsert");
+const handleRoleAssignMenus = lazyHandler("./tools/permissionSync", "handleRoleAssignMenus");
+const handleAssignableMenusQuery = lazyHandler("./tools/permissionSync", "handleAssignableMenusQuery");
+const handleActionQuery = lazyHandler("./tools/permissionSync", "handleActionQuery");
+const handleActionUpsert = lazyHandler("./tools/permissionSync", "handleActionUpsert");
+const handleCodeScan = lazyHandler("./tools/projectTools", "handleCodeScan");
+const handleValidatePage = lazyHandler("./tools/projectTools", "handleValidatePage");
+const handleDoctorUi = lazyHandler("./tools/projectTools", "handleDoctorUi");
+const handleRouteCheck = lazyHandler("./tools/projectTools", "handleRouteCheck");
+const handleGitLogExtract = lazyHandler("./tools/projectTools", "handleGitLogExtract");
+const handleAuditReportPush = lazyHandler("./tools/projectTools", "handleAuditReportPush");
+const handleStandardEnvApply = lazyHandler("./tools/standardEnvTools", "handleStandardEnvApply");
+const handleStandardEnvScan = lazyHandler("./tools/standardEnvTools", "handleStandardEnvScan");
+const handleStandardEnvVerify = lazyHandler("./tools/standardEnvTools", "handleStandardEnvVerify");
+const handleProjectSnapshot = lazyHandler("./tools/templateTools", "handleProjectSnapshot");
+const handleTemplateExtract = lazyHandler("./tools/templateTools", "handleTemplateExtract");
+const handleTemplateValidate = lazyHandler("./tools/templateTools", "handleTemplateValidate");
+const handleTemplateSearch = lazyHandler("./tools/templateTools", "handleTemplateSearch");
+const handleTemplateDiff = lazyHandler("./tools/templateTools", "handleTemplateDiff");
+const handleTemplateAudit = lazyHandler("./tools/templateTools", "handleTemplateAudit");
 const { flowToolDescriptors } = require("./tools/flow-template");
 
 const STRUCTURED_RESULT_SCHEMA = {

@@ -274,7 +274,10 @@ function snapshotFile(root, target, state) {
   const relative = path.relative(root, target).split(path.sep).join("/");
   const stat = fs.lstatSync(target);
   if (stat.isSymbolicLink()) { state.omitted.push({ path: relative, reason: "symlink" }); return; }
-  if (stat.isDirectory()) { snapshotDirectory(root, target, state); return; }
+  if (stat.isDirectory()) {
+    if (!state.skipInputDirectory?.(target)) snapshotDirectory(root, target, state);
+    return;
+  }
   if (!stat.isFile()) { state.omitted.push({ path: relative, reason: "not-file" }); return; }
   if (state.files.length >= state.maxFiles || state.bytes + stat.size > state.maxBytes) { state.omitted.push({ path: relative, reason: "snapshot-budget" }); return; }
   state.files.push({ path: relative, sha256: digest(fs.readFileSync(target)), bytes: stat.size });
@@ -293,7 +296,8 @@ function snapshotDirectory(root, target, state) {
 
 function captureSnapshot(options = {}) {
   const root = fs.realpathSync(path.resolve(options.projectRoot || process.cwd()));
-  const state = { files: [], omitted: [], bytes: 0, maxFiles: options.maxFiles ?? 1000, maxBytes: options.maxBytes ?? 16 * 1024 * 1024 };
+  const state = { files: [], omitted: [], bytes: 0, maxFiles: options.maxFiles ?? 1000, maxBytes: options.maxBytes ?? 16 * 1024 * 1024,
+    skipInputDirectory: options.evidenceBoundary?.skipInputDirectory };
   for (const relative of strings(options.targets)) {
     const target = projectPath(root, relative);
     if (!fs.existsSync(target)) { state.omitted.push({ path: relative, reason: "missing" }); continue; }
@@ -331,9 +335,9 @@ function writeRecordFile(directory, name, record) {
   }
 }
 
-function baseRecord(metadata, kind, invocation) {
+function baseRecord(metadata, kind, invocation, evidenceBoundary) {
   previousTimestamp = Math.max(Date.now(), previousTimestamp + 1);
-  return { recordVersion: RECORD_VERSION, kind, packageName: metadata.packageName, packageVersion: metadata.packageVersion, runId: metadata.runId, recordedAt: new Date(previousTimestamp).toISOString(), eventId: crypto.randomUUID(), ...(invocation ? { invocation } : {}) };
+  return { recordVersion: RECORD_VERSION, kind, packageName: metadata.packageName, packageVersion: metadata.packageVersion, runId: metadata.runId, recordedAt: new Date(previousTimestamp).toISOString(), eventId: crypto.randomUUID(), ...(invocation ? { invocation } : {}), ...(evidenceBoundary ? { evidenceBoundary } : {}) };
 }
 
 function startTask(options) {
@@ -343,6 +347,7 @@ function startTask(options) {
   const record = { ...baseRecord(metadata, "task-decision", mcpInvocation.getStore()), task: safeText(options.task), decision: selected, targets: strings(options.targets), inputSnapshot: captureSnapshot(options),
     ruleSnapshot: captureReadEvidence(options, [...strings(options.ruleFiles), ...strings(selected.requiredFiles)]),
     configSnapshot: contextSnapshot(options, "configFiles"), resourceOverrides: resourceOverrides(options, [...strings(options.ruleFiles), ...strings(selected.requiredFiles)]), executionStatus: "not-executed", validationStatus: "unverified" };
+  if (options.evidenceBoundary?.scope) record.evidenceBoundary = { scope: options.evidenceBoundary.scope, planEventId: null };
   attachNotice(record, options);
   record.recordPath = appendRecord(options, record);
   return record;
@@ -350,7 +355,10 @@ function startTask(options) {
 
 function beginExecution(options) {
   const metadata = runMetadata(options);
+  const scope = options.evidenceBoundary?.scope;
+  const plan = scope ? latestPlan(allRecords({ ...options, runId: metadata.runId })) : null;
   const record = { ...baseRecord(metadata, "tool-started", mcpInvocation.getStore()), producer: { pid: process.pid }, tool: safeText(options.tool, 128), targets: strings(options.targets), executionStatus: "started", validationStatus: "unverified", inputSnapshot: captureSnapshot(options), ruleSnapshot: contextSnapshot(options, "ruleFiles"), configSnapshot: contextSnapshot(options, "configFiles"), resourceOverrides: resourceOverrides(options, options.ruleFiles) };
+  if (scope) record.evidenceBoundary = { scope, planEventId: plan?.eventId ?? null };
   record.recordPath = appendRecord(options, record);
   return { options: { ...options, runId: metadata.runId }, metadata, startedAt: Date.now(), record };
 }
@@ -406,7 +414,7 @@ function finishExecution(handle, result = {}) {
     [resourceOverrideSnapshot, handle.record.resourceOverrides || resourceOverrideSnapshot],
   ].some(([current, before]) => current.sha256 !== before.sha256);
   const record = {
-    ...baseRecord(metadata, "tool-finished", handle.record.invocation), executionId: handle.record.eventId, executionStartedAt: handle.record.recordedAt, tool: handle.record.tool, targets: handle.record.targets,
+    ...baseRecord(metadata, "tool-finished", handle.record.invocation, handle.record.evidenceBoundary), executionId: handle.record.eventId, executionStartedAt: handle.record.recordedAt, tool: handle.record.tool, targets: handle.record.targets,
     executionStatus: exitCode === 0 ? "completed" : "failed", exitCode, durationMs: Date.now() - handle.startedAt,
     validationStatus: validationState(result.validationStatus, checks, verificationCoverage(after, ruleSnapshot, configSnapshot), changed), checks,
     checkedFiles: checkedSnapshot.files, checkedSnapshot, checkedScopeSource: Array.isArray(result.checkedFiles) ? "executor" : "unreported",
@@ -518,7 +526,8 @@ function snapshotsFresh(snapshots, options) {
 }
 
 function currentSnapshot(snapshot, options) {
-  return ["project-internal-realpath","authorized-read-realpath"].includes(snapshot.resolution) ? captureReadEvidence(options, snapshot.targets) : captureSnapshot({ projectRoot: options.projectRoot, targets: snapshot.targets });
+  return ["project-internal-realpath","authorized-read-realpath"].includes(snapshot.resolution) ? captureReadEvidence(options, snapshot.targets)
+    : captureSnapshot({ projectRoot: options.projectRoot, targets: snapshot.targets, evidenceBoundary: options.evidenceBoundary });
 }
 
 function pendingChecks(plan, tools) {
@@ -534,16 +543,36 @@ function summarizeValidation(tools, pending, stale, unresolved) {
   return tools.some((record) => record.validationStatus === "passed") ? "passed" : "not-applicable";
 }
 
+function latestPlan(records) {
+  return records.findLast(record => record.kind === "task-decision");
+}
+
+function planEvidenceMatches(plan, evidenceBoundary) {
+  const scope = evidenceBoundary?.scope;
+  return !scope || plan.evidenceBoundary?.scope === scope;
+}
+
+function currentRecords(records, plan, { evidenceBoundary }) {
+  if (!evidenceBoundary?.scope) return records;
+  if (plan && !planEvidenceMatches(plan, evidenceBoundary)) return [plan];
+  const planEventId = plan?.eventId ?? null;
+  return records.filter(record => record === plan || (record.evidenceBoundary?.scope === evidenceBoundary.scope
+    && record.evidenceBoundary.planEventId === planEventId));
+}
+
 function statusForRecords(records, options) {
-  const plan = records.filter((record) => record.kind === "task-decision").at(-1);
-  const history = records.filter((record) => record.kind === "tool-finished");
+  const plan = latestPlan(records);
+  const observed = currentRecords(records, plan, options);
+  const history = observed.filter((record) => record.kind === "tool-finished");
   const tools = latestTools(history, options);
-  const started = records.filter((record) => record.kind === "tool-started");
+  const started = observed.filter((record) => record.kind === "tool-started");
+  const historicalRecordsCount = records.length - observed.length;
   const current = validationContext(plan, tools, options);
   const failed = tools.some((record) => record.executionStatus === "failed");
   return attachNotice({
-    recordVersion: RECORD_VERSION, packageName: options.packageName, ...lastRecordContext(records.at(-1), options),
+    recordVersion: RECORD_VERSION, packageName: options.packageName, ...lastRecordContext(observed.at(-1), options),
     ...planContext(plan), records, tools,
+    ...(historicalRecordsCount ? { historicalRecordsCount } : {}),
     executionStatus: executionState(failed, started, history),
     ...current, stages: { selected: plan ? plan.decision.status : "unverified", hostDiscovered: "unverified", contentLoaded: "unverified", toolsExecuted: history.length },
   }, options);
@@ -564,7 +593,8 @@ function validationContext(plan, tools, options) {
   return { validationStatus: summarizeValidation(verifiers, pending, stale, unresolvedDecision || scopeGaps.length > 0 || executionOrderUnverified), pendingChecks: pending, stale, outdatedChecker, planStale, scopeGaps, unresolvedDecision, executionOrderUnverified,runtime, evidenceDiagnostics };
 }
 
-function planRootFresh(plan, options) {
+function planIdentityFresh(plan, options) {
+  if (!planEvidenceMatches(plan, options.evidenceBoundary)) return false;
   const recordedRoot = plan.decision.scope?.projectRoot || plan.notice?.projectRoot;
   if (recordedRoot) {
     try { if (fs.realpathSync(recordedRoot) !== fs.realpathSync(options.projectRoot || process.cwd())) return false; }
@@ -573,7 +603,7 @@ function planRootFresh(plan, options) {
   return true;
 }
 function planInputsFresh(plan, options) {
-  if (!planRootFresh(plan, options)) return false;
+  if (!planIdentityFresh(plan, options)) return false;
   if (!overridesFresh(plan.resourceOverrides, options)) return false;
   if(plan.decision.action?.mode === 'inspect' && !snapshotsFresh([plan.inputSnapshot],options))return false;
   if (!snapshotsFresh([plan.ruleSnapshot, plan.configSnapshot], options)) return false;
@@ -591,7 +621,7 @@ function uncoveredScope(plan, tools, options) {
   }).filter(Boolean));
   const targets = plan.targets.filter((target) => !rulePaths.has(readEvidencePath(root, target)));
   if (!targets.length) return [];
-  const current = captureSnapshot({ projectRoot: root, targets });
+  const current = captureSnapshot({ projectRoot: root, targets, evidenceBoundary: options.evidenceBoundary });
   const checked = new Set(tools.filter((record) => record.checks.length).flatMap((record) => (record.checkedFiles || []).map((file) => file.path)));
   const relevant = typeof options.scopeFileRelevant === "function" ? file => options.scopeFileRelevant(file.path, plan) : () => true;
   return [...current.files.filter(relevant).filter((file) => !checked.has(file.path)).map((file) => ({ path: file.path, reason: "task-target-not-checked" })), ...current.omitted];
@@ -640,7 +670,7 @@ function executionOrder(record) {
 function readStatus(options) {
   const records = allRecords(options);
   const runId = options.runId || records.at(-1)?.runId;
-  return { ...statusForRecords(records.filter((record) => record.runId === runId), options), currentScope: projectScope.resolveScope({ projectRoot: options.projectRoot, packageName: options.packageName }).scope };
+  return { ...statusForRecords(records.filter((record) => record.runId === runId), { ...options, runId }), currentScope: projectScope.resolveScope({ projectRoot: options.projectRoot, packageName: options.packageName }).scope };
 }
 
 function listGaps(options) {
@@ -1267,13 +1297,18 @@ function runtimeText(runtime) {
   return `\n版本对齐=${runtime.status}；安装资产=${runtime.distributedVersion || '未分发'}；本地依赖=${runtime.localVersion || '未安装'}；当前执行器=${runtime.runningVersion || '未知'}${runtime.warnings.length ? '；' + runtime.warnings.join('；') : ''}`;
 }
 
+function statusEvidenceText(status) {
+  const historical = status.historicalRecordsCount ? `\n另有 ${status.historicalRecordsCount} 条历史记录，当前检查状态以本次计划和生效预设为准。` : "";
+  return historical + "\n证据边界：路由命中、入口文件存在和工具检查，均不能证明宿主已加载或模型已读取 Skill。";
+}
+
 function formatStatus(status) {
   const identity = `${status.packageName?.replace("@agile-team/wl-skills-", "") || "未知包"}@${status.packageVersion || "未知"}`;
   const checked = [...new Set(status.tools.flatMap((tool) => (tool.checkedFiles || []).map((file) => file.path)))];
   const notice = status.notice || attachNotice({ ...status }).notice;
   const pendingText = Array.isArray(notice.pendingVerification) ?
     `待执行=${status.pendingChecks.length}；待核验=${notice.pendingVerification.length}` : `待验证=${status.pendingChecks.length}`;
-  return `${notice.summary || noticeSummary(status, notice)}\n[WL 执行=${status.executionStatus} 验证=${status.validationStatus}] ${identity}；runId=${status.runId || "尚无记录"}；工具=${status.tools.length}；实际检查文件=${checked.length}；${pendingText}；范围缺口=${(status.scopeGaps || []).length}；规则缺口=${(status.gaps || []).length}；证据过期=${Boolean(status.stale)}；宿主发现=${status.stages.hostDiscovered}` + `\n证据边界：路由命中、入口文件存在和工具检查，均不能证明宿主已加载或模型已读取 Skill。` + nextActionText(notice);
+  return `${notice.summary || noticeSummary(status, notice)}\n[WL 执行=${status.executionStatus} 验证=${status.validationStatus}] ${identity}；runId=${status.runId || "尚无记录"}；工具=${status.tools.length}；实际检查文件=${checked.length}；${pendingText}；范围缺口=${(status.scopeGaps || []).length}；规则缺口=${(status.gaps || []).length}；证据过期=${Boolean(status.stale)}；宿主发现=${status.stages.hostDiscovered}` + statusEvidenceText(status) + nextActionText(notice);
 }
 
 function aggregateStatus(statuses) {

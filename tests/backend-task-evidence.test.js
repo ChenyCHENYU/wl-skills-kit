@@ -13,7 +13,7 @@ const hash = "a".repeat(64);
 function project(task = "批量创建 10 个菜单，先预览") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wl-backend-evidence-"));
   roots.push(root);
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { "@agile-team/wl-skills-kit": require("../package.json").version } }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { "@agile-team/wl-skills-kit": require("../package.json").version }, wlSkills: { kit: { profile: "wl-jh" } } }));
   fs.mkdirSync(path.join(root, "node_modules/@agile-team"), { recursive: true });
   fs.symlinkSync(packageRoot, path.join(root, "node_modules/@agile-team/wl-skills-kit"), "dir");
   vi.stubEnv("WL_PROJECT_ROOT", root);

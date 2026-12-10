@@ -5,7 +5,8 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const https = require("https");
 const { runValidationCli } = require("../../lib/validation-client");
-const { resolveProjectPath } = require("../../lib/project-path");
+const { isNestedProject, resolveKitProjectPath } = require("../../lib/project/target-scope.cjs");
+const { requireKitProfile } = require("../../lib/project/kit-profile.cjs");
 const { writeBlockReason } = require("../write-guard");
 const { createResultPages, checkedInteger, fitPage } = require("../result-pages.cjs");
 const validationPages = createResultPages();
@@ -21,7 +22,7 @@ function normalizePath(p) {
 }
 
 function safeResolve(root, inputPath) {
-  return resolveProjectPath(root, inputPath || ".", { allowRoot: true });
+  return resolveKitProjectPath(root, inputPath, { allowRoot: true });
 }
 
 function walkFiles(dir, baseDir, files) {
@@ -37,8 +38,9 @@ function walkFiles(dir, baseDir, files) {
       continue;
     const full = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) walkFiles(full, baseDir, files);
-    else files.push(normalizePath(path.relative(baseDir, full)));
+    if (entry.isDirectory()) {
+      if (!isNestedProject(baseDir, full)) walkFiles(full, baseDir, files);
+    } else files.push(normalizePath(path.relative(baseDir, full)));
   }
   return files;
 }
@@ -58,7 +60,7 @@ function findPageDirs(root, scanRel) {
     if (!names.has("index.vue")) continue;
     const dataPath = path.join(root, dir, "data.ts");
     let apiConfigCount = 0;
-    if (fs.existsSync(dataPath)) {
+    if (names.has("data.ts")) {
       const content = fs.readFileSync(dataPath, "utf8");
       apiConfigCount = (content.match(/API_CONFIG/g) || []).length;
     }
@@ -130,26 +132,55 @@ function displayIssue(issue) {
   return text.length > 400 ? { ...issue, text: `${text.slice(0, 400).join("")}…[truncated]`, detailsTruncated: true } : issue;
 }
 
-function displaySummary(summary) {
-  if (!Array.isArray(summary.checkedFiles)) return { ...summary };
-  return { ...summary, checkedFiles: summary.checkedFiles.slice(0, 5),
-    checkedFileCount: summary.checkedFiles.length, checkedFilesOmitted: Math.max(0, summary.checkedFiles.length - 5) };
+const SUMMARY_PATH_LIMIT = 5;
+const SUMMARY_TABLE_LIMIT = 3;
+
+function displayProfileCheck(check) {
+  const { evidencePaths } = check;
+  if (!Array.isArray(evidencePaths)) return check;
+  return { ...check, evidencePaths: evidencePaths.slice(0, SUMMARY_PATH_LIMIT),
+    evidencePathCount: evidencePaths.length, evidencePathsOmitted: Math.max(0, evidencePaths.length - SUMMARY_PATH_LIMIT) };
 }
 
-function validationDisplayText(result, selected, remaining) {
+function displaySummary(summary) {
+  const display = { ...summary };
+  if (Array.isArray(summary.checkedFiles)) {
+    display.checkedFiles = summary.checkedFiles.slice(0, SUMMARY_PATH_LIMIT);
+    display.checkedFileCount = summary.checkedFiles.length;
+    display.checkedFilesOmitted = Math.max(0, summary.checkedFiles.length - SUMMARY_PATH_LIMIT);
+  }
+  if (Array.isArray(summary.unresolvedTables)) {
+    display.unresolvedTables = summary.unresolvedTables.slice(0, SUMMARY_TABLE_LIMIT);
+    display.unresolvedTablesOmitted = Math.max(0, summary.unresolvedTables.length - SUMMARY_TABLE_LIMIT);
+  }
+  if (Array.isArray(summary.profileChecks)) display.profileChecks = summary.profileChecks.map(displayProfileCheck);
+  return display;
+}
+
+function validationOmissions(summary) {
+  const lines = [];
+  if (summary.unresolvedTablesOmitted) lines.push(`另有 ${summary.unresolvedTablesOmitted} 处表格绑定未在摘要展示，完整位置见同目标的 wl-skills validate --json。`);
+  if (summary.profileChecks?.some(check => check.evidencePathsOmitted)) lines.push("预设检查仅展示部分证据路径，完整路径见原回执或同目标的 wl-skills validate --json。");
+  return lines;
+}
+
+function validationDisplayText(result, selected, remaining, summary) {
   const lines = [
     `${result.ok ? "✅" : "❌"} 页面校验完成：${result.scanPath}`,
     `页面 ${result.summary.pages}；error ${result.summary.errors}；warn ${result.summary.warns}；共 ${result.issues.length} 项`,
   ];
+  const profileHint = result.summary.profileGuidance?.message || result.summary.profile?.coverageNotice;
+  if (profileHint) lines.push(profileHint);
+  lines.push(...validationOmissions(summary));
   for (const issue of selected) lines.push(`- [${issue.rule || issue.level}] ${issue.dir}: ${issue.text}`);
   if (remaining > 0) lines.push(`还有 ${remaining} 项；使用 nextCursor 作为 resultCursor 读取原扫描快照；无游标时查看完整 CLI 工件`);
   return lines.join("\n");
 }
 
-function validationDisplayContent(result, selected, offset, limit, remaining, snapshot) {
+function validationDisplayContent(result, selected, { offset, limit, remaining }, snapshot, summary) {
   const binding = result.checks?.find(check => check.id === "api-contract-binding");
   return {
-    ok: result.ok, state: result.ok ? "valid" : "invalid", summary: displaySummary(result.summary),
+    ok: result.ok, state: result.ok ? "valid" : "invalid", summary,
     totalIssues: result.issues.length, offset, limit, truncated: remaining > 0, issues: selected,
     runId: result.runId, executionStatus: result.executionStatus, validationStatus: result.validationStatus,
     ...(binding ? { checks: [binding] } : {}),
@@ -164,12 +195,15 @@ function formatValidationResult(result, options = {}, snapshot = {}) {
   const limit = options.limit ?? 40;
   const selected = result.issues.slice(offset, offset + limit).map(displayIssue);
   const remaining = Math.max(0, result.issues.length - offset - selected.length);
-  return { text: validationDisplayText(result, selected, remaining),
-    structuredContent: validationDisplayContent(result, selected, offset, limit, remaining, snapshot), isError: !result.ok };
+  const summary = displaySummary(result.summary);
+  return { text: validationDisplayText(result, selected, remaining, summary),
+    structuredContent: validationDisplayContent(result, selected, { offset, limit, remaining }, snapshot, summary), isError: !result.ok };
 }
 
 async function handleValidatePage(args = {}) {
   const root = getProjectRoot();
+  const profile = requireKitProfile(root, { legacyStandalone: true });
+  const cursorScope = JSON.stringify([fs.realpathSync(root), profile.fingerprint]);
   const limit = checkedInteger(args.limit, 40, 1, 200, "limit");
   const maxBytes = checkedInteger(args.maxBytes, 12000, 4096, 65536, "maxBytes");
   let snapshot;
@@ -177,7 +211,7 @@ async function handleValidatePage(args = {}) {
   let offset;
   if (args.resultCursor !== undefined) {
     if ([args.path, args.typecheck, args.offset, args.pageVerifier].some(value => value !== undefined)) throw new Error("游标续取不能重设 path/typecheck/offset/pageVerifier，请仅传 resultCursor 与读取预算");
-    snapshot = validationPages.get(root, args.resultCursor);
+    snapshot = validationPages.get(cursorScope, args.resultCursor);
     ({ result } = snapshot.value);
     if (args.runId !== undefined && args.runId !== result.runId) throw new Error("游标与原扫描 runId 不匹配");
     ({ offset } = snapshot);
@@ -185,7 +219,7 @@ async function handleValidatePage(args = {}) {
     offset = checkedInteger(args.offset, 0, 0, Number.MAX_SAFE_INTEGER, "offset");
     result = await runValidationCli(root, args.path || "src/views", args.typecheck === true, args.runId, args.pageVerifier);
     const value = { result, snapshotAt: new Date().toISOString() };
-    snapshot = { ...validationPages.put(root, value), value };
+    snapshot = { ...validationPages.put(cursorScope, value), value };
   }
   if (offset > result.issues.length) throw new Error("分页位置越界");
   const available = Math.min(limit, result.issues.length - offset);
@@ -263,7 +297,7 @@ function findRouteFile(root, inputPath) {
   ];
   for (const rel of candidates) {
     const full = path.join(root, rel);
-    if (fs.existsSync(full)) return full;
+    if (fs.existsSync(full)) return safeResolve(root, full);
   }
   return null;
 }
@@ -352,7 +386,7 @@ function readEnvLocal(root) {
   const envPath = findEnvLocal(root);
   if (!envPath) return null;
   try {
-    return JSON.parse(fs.readFileSync(envPath, "utf8"));
+    return JSON.parse(fs.readFileSync(safeResolve(root, envPath), "utf8"));
   } catch {
     return null;
   }
@@ -370,9 +404,9 @@ function findLatestAuditReport(root, inputPath) {
   for (const reportDir of reportDirs) {
     if (!fs.existsSync(reportDir)) continue;
     const files = fs
-      .readdirSync(reportDir)
+      .readdirSync(safeResolve(root, reportDir))
       .filter((name) => /^AUDIT_.*\.md$|规范审查报告\.md$/.test(name))
-      .map((name) => path.join(reportDir, name))
+      .map((name) => safeResolve(root, path.join(reportDir, name)))
       .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
     if (files[0]) return files[0];
   }

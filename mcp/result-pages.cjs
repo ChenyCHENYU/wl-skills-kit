@@ -25,7 +25,7 @@ function createResultPages({ now = Date.now, ttlMs = 300000, maxEntryBytes = 8 *
       const match = typeof cursor === "string" && cursor.match(/^([a-f0-9]{32}):([0-9]+)$/);
       const entry = match && entries.get(match[1]);
       const offset = match && Number(match[2]);
-      if (!entry || entry.root !== root || !Number.isSafeInteger(offset)) throw new Error("结果游标无效、项目不匹配或已过期，请重新扫描；不会自动重跑");
+      if (!entry || entry.root !== root || !Number.isSafeInteger(offset)) throw new Error("结果游标无效、项目不匹配、预设不匹配或已过期。请重新扫描；不会自动重跑");
       return { id: match[1], offset, expiresAt: entry.expiresAt, value: JSON.parse(entry.json) };
     },
     stats() { trim(); return { entries: entries.size, bytes }; },

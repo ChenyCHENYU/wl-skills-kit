@@ -10,7 +10,7 @@ const { dispatchTool } = require("../mcp/server");
 
 test("receipt-only reads can run during a business write while guarded writes remain serialized", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wl-mcp-concurrency-"));
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" } }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } } }));
   const originalRoot = process.env.WL_PROJECT_ROOT;
   process.env.WL_PROJECT_ROOT = root;
   const write = HANDLERS.wls_template_extract;

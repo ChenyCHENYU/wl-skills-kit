@@ -20,7 +20,7 @@ test("单包真实协议：泛生成词需要 PC 页面对象，目录与文件�
     return result.stdout;
   };
   try {
-    fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({private: true, devDependencies: {[pkg.name]: "*"}}));
+    fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({private: true, devDependencies: {[pkg.name]: "*"}, wlSkills: {kit: {profile: "wl-jh"}}}));
     run(["init"]);
     const inventory = JSON.parse(run(["protocol", "describe", "--json"]));
     const skill = inventory.inventory.skills.find((entry) => entry.id === "page-codegen");

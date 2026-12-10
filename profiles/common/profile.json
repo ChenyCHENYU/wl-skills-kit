@@ -1,0 +1,29 @@
+{
+  "id": "common",
+  "skills": {
+    "convention-audit": "profiles/common/skills/convention-audit/SKILL.md"
+  },
+  "standards": ["profiles/common/standards/vue-source.md"],
+  "tools": [
+    "wls_task",
+    "wls_route",
+    "wls_explain",
+    "wls_status",
+    "wls_doctor_host",
+    "wls_validate_page"
+  ],
+  "routing": {
+    "convention-audit": {
+      "name": "页面规范检查",
+      "triggers": [
+        "规范检查",
+        "检查规范",
+        "代码审查",
+        "审计",
+        "review",
+        "validate",
+        "校验"
+      ]
+    }
+  }
+}

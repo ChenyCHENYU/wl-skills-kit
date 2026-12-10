@@ -20,7 +20,7 @@ test('validate 页面文件目标只检查归属页面；错误文件目标返�
  const root = fs.mkdtempSync(path.join(os.tmpdir(),'wl-validate-file-'));
  const run = args => spawnSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8',timeout:30000});
  try {
-  fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({devDependencies:{'@agile-team/wl-skills-kit':'*'}}));
+  fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({devDependencies:{'@agile-team/wl-skills-kit':'*'},wlSkills:{kit:{profile:'wl-jh'}}}));
   assert.equal(run(['init']).status,0);
   for(const name of ['selected','sibling']) {
    fs.mkdirSync(path.join(root,name));

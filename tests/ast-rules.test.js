@@ -436,6 +436,35 @@ exit 1`;
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("RobotAdmin build 模式扫描项目引用并禁止发出编译产物", () => {
+    const fs = require("fs");
+    const os = require("os");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wl-r14-robot-"));
+    try {
+      fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify({ files: [], references: [{ path: "./app" }] }));
+      const binDir = path.join(dir, "node_modules", ".bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      const diagnostic = "src/views/users/data.ts(8,14): error TS2322: Type string is not assignable to type number.";
+      fs.writeFileSync(path.join(binDir, "vue-tsc"), `#!/bin/sh
+if [ "$1" = "--version" ]; then exit 0; fi
+if [ "$1 $2 $3 $4 $5" = "--build --force --noEmit --pretty false" ]; then
+  echo '${diagnostic}'
+  echo '${diagnostic}'
+  exit 1
+fi
+exit 0
+`, { mode: 0o755 });
+      fs.writeFileSync(path.join(binDir, "vue-tsc.cmd"),
+        `@echo off\r\nif not "%1 %2 %3 %4 %5"=="--build --force --noEmit --pretty false" exit /b 0\r\necho ${diagnostic}\r\necho ${diagnostic}\r\nexit /b 1\r\n`,
+      );
+      const result = runTypeCheck(dir, { buildMode: true, required: true });
+      expect(result).toMatchObject({ ran: true, errorCount: 1, issues: [{ level: "error", rule: "K14" }] });
+      expect(result.issues[0].text).toContain("TS2322");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("依赖包源码错误汇总为 warn，业务源码错误仍单独阻断", () => {
     const fs = require("fs");
     const os = require("os");

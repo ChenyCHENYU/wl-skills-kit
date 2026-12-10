@@ -18,7 +18,7 @@ function write(root, file, value) {
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wl-scope-evidence-"));
   roots.push(root);
-  write(root, "package.json", JSON.stringify({ dependencies: { "@agile-team/wl-skills-kit": require("../package.json").version } }));
+  write(root, "package.json", JSON.stringify({ dependencies: { "@agile-team/wl-skills-kit": require("../package.json").version }, wlSkills: { kit: { profile: "wl-jh" } } }));
   fs.mkdirSync(path.join(root, "node_modules/@agile-team"), { recursive: true });
   fs.symlinkSync(rootPackage, path.join(root, "node_modules/@agile-team/wl-skills-kit"), "dir");
   for (const name of ["station", "batching", "settings"]) {
@@ -184,6 +184,24 @@ describe("scope supervision through public CLI", () => {
     const noScope = check("src/views", ["--page-verifier", "checks/verify.cjs"]);
     expect(noScope.status).toBe(1);
     expect(noScope.report.issues.some(issue => issue.text.includes("未运行脚本"))).toBe(true);
+  });
+  it("keeps a previous preset's batch verifier and assessments out of the active profile", () => {
+    const { root, task, check, status } = fixture();
+    const old = task(undefined, ["--page-scope", "checks/pages.json"]);
+    expect(old.report.decision.changeScope.kind).toBe("batch-pages");
+    const packageFile = path.join(root, "package.json");
+    const metadata = JSON.parse(fs.readFileSync(packageFile, "utf8"));
+    metadata.wlSkills.kit.profile = "robot-admin";
+    write(root, "package.json", JSON.stringify(metadata));
+    write(root, "checks/foreign-verifier.cjs", "require('node:fs').writeFileSync('unexpected-verifier-ran', 'yes');");
+    const previous = status();
+    expect(previous.kitProfile).toMatchObject({ id: "robot-admin", valid: true });
+    expect(previous.planStale).toBe(true);
+    expect(previous.changeScopeVerification).toBeUndefined();
+    const result = check("src/views", ["--page-verifier", "checks/foreign-verifier.cjs"]);
+    expect(result.status).toBe(1);
+    expect(result.report.issues).toContainEqual(expect.objectContaining({ rule: "batch-page-behavior", text: expect.stringContaining("未运行脚本") }));
+    expect(fs.existsSync(path.join(root, "unexpected-verifier-ran"))).toBe(false);
   });
   it.each([
     ["src/views/station/index.vue", "<template><div>unauthorized page edit</div></template>"],

@@ -31,7 +31,8 @@
 3. runtime 轨 v1 仅支持渲染器内置标准动作（openModal/edit/del/view）；
    需要 custom handler 的页面走 codegen 轨（handler 以源码文本嵌入，不经 eval）。
 4. 创建类按钮（新增/新建/添加/创建）强制 primary 填充；dictCode 必须显式声明，禁止按字段名猜。
-5. `render --confirm` 落盘后必须执行 `wl-skills validate-page <dir>` 走 S1~S7/K 系门禁复扫闭环。
+5. 新建 WL scenario 可用 `scenario from-spec`，或明确声明 `"generator": { "profile": "wl-jh", "revision": 2 }`。旧 scenario 的生成器选择保持不变。接口有已确认的项目路径和分页方式时，写入 `apiConfig` 和 `deliveryProfile`。
+6. 用 `scenario validate --input <file> --json` 查看 `ready` 与 `gaps`。补齐真实操作和表单后先预览，再用 `render --confirm` 写入。执行 `wl-skills validate-page <dir>`、项目类型检查和实际交互验证后再交付。
 
 ## 往返等价性（已由 tests/scenario-roundtrip.test.js 机器锁定）
 

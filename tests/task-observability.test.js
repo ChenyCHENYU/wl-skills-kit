@@ -31,11 +31,18 @@ describe("kit real task evidence", () => {
     const dir = page(root);
     const runId = "alias-current-view";
     const target = "src/views/Demo/index.vue";
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({
+      devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } },
+    }));
+    const plan = run(root, ["task", "修改页面文字", "--target", "src/views/Demo", "--run-id", runId, "--json"]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const { eventId } = JSON.parse(plan.stdout);
     const prior = integration.core.beginExecution(integration.taskOptions(root, { tool: "validate-page", targets: [target], runId }));
     const failure = integration.core.finishExecution(prior, {
       exitCode: 1, validationStatus: "failed", checkedFiles: [target],
       checks: [{ id: "validate", status: "failed", reason: "Historical failure" }],
     });
+    expect(failure.evidenceBoundary.planEventId).toBe(eventId);
     const oldReceipt = fs.readFileSync(path.join(root, failure.recordPath), "utf8");
     fs.writeFileSync(path.join(dir, "index.vue"), "<template><div>Repaired</div></template>");
 
@@ -44,7 +51,7 @@ describe("kit real task evidence", () => {
     const status = () => JSON.parse(run(root, ["status", "--run-id", runId, "--json"]).stdout);
     const repaired = status();
     expect(repaired.stale).toBe(false);
-    expect(repaired.tools).toMatchObject([{ tool: "validate", targets: ["src/views/Demo"] }]);
+    expect(repaired.tools).toMatchObject([{ tool: "validate", targets: ["src/views/Demo"], evidenceBoundary: failure.evidenceBoundary }]);
     expect(repaired.records).toContainEqual(expect.objectContaining({ tool: "validate-page", executionStatus: "failed" }));
     expect(fs.readFileSync(path.join(root, failure.recordPath), "utf8")).toBe(oldReceipt);
 
@@ -55,7 +62,7 @@ describe("kit real task evidence", () => {
 
   it("uses only its installed canonical assets for a ready specialized decision", () => {
     const root = fixture();
-    expect(run(root, ["init"]).status).toBe(0);
+    expect(run(root, ["init", "--kit-profile", "wl-jh"]).status).toBe(0);
     const planned = run(root, ["task", "创建页面", "--target", "src/views", "--json"]);
     expect(planned.status, planned.stderr).toBe(0);
     const decision = JSON.parse(planned.stdout);
@@ -76,22 +83,22 @@ describe("kit real task evidence", () => {
       expect(decision.gaps.length).toBeGreaterThan(0);
     }
   });
-  it("treats a directory at the selected Skill path as an asset gap without recording a route", () => {
+  it("uses the canonical packaged Skill even when a stale project directory shadows its path", () => {
     const root = fixture();
-    expect(run(root, ["init"]).status).toBe(0);
+    expect(run(root, ["init", "--kit-profile", "wl-jh"]).status).toBe(0);
     const initial = JSON.parse(run(root, ["route", "创建页面", "--json"]).stdout);
     const asset = initial.resources.find((file) => file.resourceId.endsWith("/SKILL.md")).resourceId;
     fs.mkdirSync(path.join(root, asset), { recursive: true });
     const decision = JSON.parse(run(root, ["route", "创建页面", "--json"]).stdout);
-    expect(decision.routingStatus).toBe("matched");
-    expect(decision.status).toBe("gap");
-    expect(decision.ready).toBe(false);
-    expect(decision.missingInputs).toContain(asset);
+    expect(decision.status).toBe("matched");
+    expect(decision.ready).toBe(true);
+    expect(decision.missingInputs).toEqual([]);
+    expect(decision.resources.find(file => file.resourceId === asset)).toMatchObject({ sourceKind: "package", present: true });
     expect(fs.existsSync(path.join(root, ".wl-skills/state/kit/runs"))).toBe(false);
   });
   it("routes ordinary changes to baseline, explicit generation to its Skill, and unrelated work outside the domain", () => {
     const root = fixture();
-    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" } }));
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } } }));
     for (const [text, target, expected] of [["修改文字", "src/Test.vue", "baseline"], ["创建页面", "src/Test.vue", "matched"], ["帮我写诗", "", "not-applicable"], ["修复", "", "needs-context"], ["创建页面并自动修复", "src/Test.vue", "ambiguous"]]) {
       const result = run(root, ["route", text, "--target", target, "--json"]);
       expect(result.status, result.stderr).toBe(0);
@@ -105,7 +112,7 @@ describe("kit real task evidence", () => {
   it("records real CLI checking, correlates a plan, and rejects stale success after edits", () => {
     const root = fixture();
     const dir = page(root);
-    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" } }));
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } } }));
     const started = run(root, ["task", "修改页面文字", "--target", "src/views/Demo", "--json"]);
     const plan = JSON.parse(started.stdout);
     expect(plan.executionStatus).toBe("not-executed");

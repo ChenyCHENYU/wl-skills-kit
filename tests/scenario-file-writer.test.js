@@ -22,9 +22,9 @@ describe("scenario file transaction", () => {
     let installs = 0;
     const io = {
       ...fs,
-      renameSync(source, target) {
+      linkSync(source, target) {
         if (source.includes(".tmp.") && ++installs === 2) throw new Error("injected failure");
-        return fs.renameSync(source, target);
+        return fs.linkSync(source, target);
       },
     };
     expect(() => writeScenarioFiles(root, [
@@ -47,4 +47,34 @@ describe("scenario file transaction", () => {
     expect(fs.readdirSync(root)).toEqual(["existing.ts"]);
     fs.rmSync(root, { recursive: true, force: true });
   });
+});
+
+
+it("preserves a new file that appears between staging and publication", () => {
+  const root = makeProject();
+  const target = path.join(root, "index.vue");
+  try {
+    const io = { ...fs, linkSync(source, destination) {
+      if (destination === target) fs.writeFileSync(target, "concurrent code", { flag: "wx" });
+      return fs.linkSync(source, destination);
+    } };
+    expect(() => writeScenarioFiles(root, [{ name: "index.vue", content: "generated" }], { fs: io })).toThrow("已保留现有文件");
+    expect(fs.readFileSync(target, "utf8")).toBe("concurrent code");
+    expect(fs.readdirSync(root)).toEqual(["index.vue"]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+it("retains edits made after collision checks even during explicit overwrite", () => {
+  const root = makeProject();
+  const target = path.join(root, "data.ts");
+  fs.writeFileSync(target, "original");
+  try {
+    const io = { ...fs, renameSync(source, destination) {
+      if (source === target) fs.writeFileSync(target, "later edit");
+      return fs.renameSync(source, destination);
+    } };
+    expect(() => writeScenarioFiles(root, [{ name: "data.ts", content: "generated" }], { fs: io, force: true })).toThrow("备份内容与生成前校验不一致");
+    expect(fs.readFileSync(target, "utf8")).toBe("later edit");
+    expect(fs.readdirSync(root)).toEqual(["data.ts"]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

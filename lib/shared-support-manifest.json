@@ -1,15 +1,15 @@
 {
   "schemaVersion": 3,
   "source": "conformance/support",
-  "sourceRevision": "sha256:23227b2bf0ed60bcffde1b3fbc09d91ff0123a9dc57dcaf87ba83ee28aae388c",
+  "sourceRevision": "sha256:34c5b1681672c2da7d9b78fc6e188d9c68b9aa15a5f63c3e40bb7736432dd5a3",
   "contracts": {
     "protocol": 1,
     "resultCore": 1,
     "executorInvoke": 1
   },
   "files": {
-    "task-observability.cjs": "daa0854ddadbbeaf1aba4c1cc708aa23a8d624ad2833e68bd08622ea5e91a600",
-    "task-observability.schema.json": "0cd3f1b603335a4cf2087c2856584afdcb95b5eb441d9d08057a8484d6f11d1c",
+    "task-observability.cjs": "c662bd7830f1d5016117d7ff0c1e69015842e46320edb889b14fea3fad320133",
+    "task-observability.schema.json": "50aa4be7c44953f7fcabc44fa7b86c4f22e8350b6df0b14ec4064ee7e788425a",
     "host-profiles.cjs": "75f3beef1eefc050d11c7f1471d478f940858bea2905e55d302298b3c32a250e",
     "project-integration.cjs": "460e89276b10b1c0dd24d67574b405f8a4942c495579fa06cd6a4d74471973a0",
     "mcp-config.cjs": "85a8834af563d5625aaa2da4580f8833c649ac943cce1be49ace71bba42bfc42",
@@ -58,8 +58,8 @@
   },
   "distributionProfile": "kit",
   "distributionFiles": {
-    "lib/task-observability.cjs": "daa0854ddadbbeaf1aba4c1cc708aa23a8d624ad2833e68bd08622ea5e91a600",
-    "lib/task-observability.schema.json": "0cd3f1b603335a4cf2087c2856584afdcb95b5eb441d9d08057a8484d6f11d1c",
+    "lib/task-observability.cjs": "c662bd7830f1d5016117d7ff0c1e69015842e46320edb889b14fea3fad320133",
+    "lib/task-observability.schema.json": "50aa4be7c44953f7fcabc44fa7b86c4f22e8350b6df0b14ec4064ee7e788425a",
     "lib/host-profiles.cjs": "75f3beef1eefc050d11c7f1471d478f940858bea2905e55d302298b3c32a250e",
     "lib/project-integration.cjs": "460e89276b10b1c0dd24d67574b405f8a4942c495579fa06cd6a4d74471973a0",
     "lib/mcp-config.cjs": "85a8834af563d5625aaa2da4580f8833c649ac943cce1be49ace71bba42bfc42",
@@ -104,5 +104,5 @@
   "distributionNormalizations": {
     "lib/vendor/jsonc-parser/LICENSE.md": "lf"
   },
-  "distributionRevision": "sha256:018d503af9a0dde236c7d6bc0a8ebb18b8d769f2717d94e79d495d7223ed7654"
+  "distributionRevision": "sha256:11ddff0e7b8e8ed6d340b4e34254be511b8acdf14aef649187184de89dbde003"
 }

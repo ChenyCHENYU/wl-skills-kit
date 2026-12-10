@@ -190,7 +190,7 @@ describe("validate end-to-end integration", () => {
   it("pre-commit keeps dependency-only changes outside the page gate", () => {
     const root = makeProject();
     writePage(root, "src/views/acme/page", COMPLIANT_INDEX, COMPLIANT_DATA);
-    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { vue: "3.4.0" } }));
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { vue: "3.4.0" }, wlSkills: { kit: { profile: "wl-jh" } } }));
     expect(runGit(root, ["init"]).status).toBe(0);
     expect(runGit(root, ["add", "package.json"]).status).toBe(0);
     const result = runValidate(root, ["--pre-commit"]);
@@ -471,6 +471,7 @@ describe("validate end-to-end integration", () => {
     );
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({
       scripts: { "validate:definitions": "node scripts/validate-definitions.js" },
+      wlSkills: { kit: { profile: "wl-jh" } },
     }));
     fs.writeFileSync(path.join(root, ".wl-skills-validate.json"), JSON.stringify({
       excludePagePaths: ["src/views/acme/style"],
@@ -692,7 +693,7 @@ describe("validate end-to-end integration", () => {
     const root = makeProject();
     fs.writeFileSync(
       path.join(root, "package.json"),
-      JSON.stringify({ dependencies: { vue: "3.2.0", "@jhlc/common-core": "3.1.0" } }),
+      JSON.stringify({ dependencies: { vue: "3.2.0", "@jhlc/common-core": "3.1.0" }, wlSkills: { kit: { profile: "wl-jh" } } }),
     );
     const index = COMPLIANT_INDEX.replace(
       'import { tableRef, list, columns } from "./data";',
@@ -728,12 +729,12 @@ describe("pre-commit 字典契约增量范围", () => {
     const root = project();
     const current = writeDictionaryModule(root, "steelmaking");
     writeDictionaryModule(root, sibling, { invalid: true });
-    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { report: "2.19.1" } }));
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { report: "2.19.1" }, wlSkills: { kit: { profile: "wl-jh" } } }));
     commitFixture(root);
     fs.appendFileSync(path.join(current.pageDir, "index.vue"), "<!-- report adjustment -->\n");
     const staged = [`${current.relDir}/page/index.vue`];
     if (upgrade) {
-      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { report: "file:vendor/report-2.20.0.tgz" } }));
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { report: "file:vendor/report-2.20.0.tgz" }, wlSkills: { kit: { profile: "wl-jh" } } }));
       fs.mkdirSync(path.join(root, "vendor"));
       fs.writeFileSync(path.join(root, "vendor/report-2.20.0.tgz"), "offline archive fixture");
       staged.push("package.json", "vendor/report-2.20.0.tgz");

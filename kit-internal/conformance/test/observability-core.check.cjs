@@ -290,6 +290,66 @@ function execute(options, attributes = {}) {
   return core.finishExecution(core.beginExecution({ ...options, tool: "kit.validate", readOnlyVerification: true }), { exitCode: 0, validationStatus: "passed", checks: [{ id: "K1", status: "passed" }], checkedFiles, ...attributes });
 }
 
+test("an opt-in evidence scope keeps earlier plans and presets in history without counting their tools", t => {
+  const options = { ...workspace(t), runId: "same-run-replan" };
+  const planning = { ...routeOptions("检查 Vue 页面") };
+  const robot = { ...options, evidenceBoundary: { scope: "robot-admin" } };
+  const wl = { ...options, evidenceBoundary: { scope: "wl-jh" } };
+  core.startTask({ ...options, ...planning });
+  const legacy = core.finishExecution(core.beginExecution({ ...options, tool: "legacy-tool" }), {
+    checks: [{ id: "K1", status: "passed" }], checkedFiles: options.targets,
+  });
+  const staleLegacy = core.readStatus(robot);
+  assert.equal(staleLegacy.planStale, true);
+  assert.deepEqual(staleLegacy.tools, []);
+  assert.equal(staleLegacy.historicalRecordsCount, 2);
+  const firstPlan = core.startTask({ ...robot, ...planning });
+  const robotCheck = execute(robot);
+  assert.equal(robotCheck.evidenceBoundary.planEventId, firstPlan.eventId);
+  assert.equal(core.readStatus(robot).validationStatus, "passed");
+  const previousStart = core.beginExecution({ ...robot, tool: "previous-plan-running" });
+  const secondPlan = core.startTask({ ...robot, ...planning });
+  const pending = core.readStatus(robot);
+  assert.equal(pending.executionStatus, "not-executed");
+  assert.deepEqual(pending.pendingChecks, ["K1"]);
+  assert.equal(core.finishExecution(previousStart, { exitCode: 1 }).evidenceBoundary.planEventId, firstPlan.eventId);
+  const secondCheck = execute(robot);
+  assert.equal(secondCheck.evidenceBoundary.planEventId, secondPlan.eventId);
+  assert.deepEqual(core.readStatus(robot).tools.map(record => record.eventId), [secondCheck.eventId]);
+  const switched = core.readStatus(wl);
+  assert.equal(switched.planStale, true);
+  assert.deepEqual(switched.tools, []);
+  const thirdPlan = core.startTask({ ...wl, ...planning });
+  const wlCheck = execute(wl);
+  const current = core.readStatus(wl);
+  assert.equal(wlCheck.evidenceBoundary.planEventId, thirdPlan.eventId);
+  assert.equal(current.validationStatus, "passed");
+  assert.deepEqual(current.tools.map(record => record.eventId), [wlCheck.eventId]);
+  assert.equal(current.historicalRecordsCount, current.records.length - 3);
+  assert.ok([legacy, robotCheck, secondCheck].every(item => current.records.some(record => record.eventId === item.eventId)));
+  assert.ok(current.records.every(record => validate(record)), JSON.stringify(validate.errors));
+  const unscoped = core.readStatus(options);
+  assert.equal(unscoped.historicalRecordsCount, undefined);
+  assert.ok(unscoped.tools.some(record => record.eventId === legacy.eventId));
+});
+
+test("an opt-in input ownership boundary keeps nested sources out of coverage and freshness", t => {
+  const options = { ...workspace(t), targets: ["src"] };
+  const nested = path.join(fs.realpathSync(options.projectRoot), "src/independent");
+  fs.mkdirSync(nested);
+  const nestedSource = path.join(nested, "page.vue");
+  fs.writeFileSync(nestedSource, "<template><span /></template>");
+  const scoped = { ...options, evidenceBoundary: { scope: "robot-admin", skipInputDirectory: directory => directory === nested } };
+  assert.ok(core.captureSnapshot(options).files.some(file => file.path === "src/independent/page.vue"));
+  const plan = core.startTask({ ...scoped, ...routeOptions("检查 Vue 页面") });
+  const receipt = execute({ ...scoped, runId: plan.runId }, { checkedFiles: ["src/page.vue"] });
+  assert.deepEqual(receipt.inputSnapshot.files.map(file => file.path), ["src/page.vue"]);
+  fs.writeFileSync(nestedSource, "<template><section /></template>");
+  assert.equal(core.readStatus({ ...scoped, runId: plan.runId }).validationStatus, "passed");
+  fs.writeFileSync(path.join(options.projectRoot, "src/page.vue"), "<template><section /></template>");
+  assert.equal(core.readStatus({ ...scoped, runId: plan.runId }).validationStatus, "stale");
+});
+
 test("task decisions separate matches, baseline, ambiguity, gaps, irrelevant and uncertain requests", () => {
   assert.equal(core.evaluateTask(routeOptions("生成页面")).status, "matched");
   assert.equal(core.evaluateTask(routeOptions("Vue变量更名")).status, "baseline");

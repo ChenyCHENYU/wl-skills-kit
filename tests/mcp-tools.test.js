@@ -437,7 +437,7 @@ describe("projectTools component validation", () => {
       fs.mkdirSync(page, { recursive: true });
       fs.writeFileSync(
         path.join(root, "package.json"),
-        JSON.stringify({ dependencies: { vue: "3.2.0", "@jhlc/common-core": "3.1.0" } }),
+        JSON.stringify({ dependencies: { vue: "3.2.0", "@jhlc/common-core": "3.1.0" }, wlSkills: { kit: { profile: "wl-jh" } } }),
       );
       fs.writeFileSync(
         path.join(page, "index.vue"),
@@ -467,7 +467,7 @@ describe("projectTools component validation", () => {
       fs.mkdirSync(component, { recursive: true });
       fs.writeFileSync(
         path.join(root, "package.json"),
-        JSON.stringify({ dependencies: { vue: "3.2.0", "@jhlc/common-core": "3.1.0" } }),
+        JSON.stringify({ dependencies: { vue: "3.2.0", "@jhlc/common-core": "3.1.0" }, wlSkills: { kit: { profile: "wl-jh" } } }),
       );
       fs.writeFileSync(path.join(component, "index.vue"), "<template><div /></template>\n");
       fs.writeFileSync(

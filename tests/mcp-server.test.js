@@ -13,11 +13,23 @@ const SERVER = path.resolve(__dirname, "..", "mcp", "server.js");
 const require = createRequire(import.meta.url);
 const { dispatchTool, HANDLERS } = require("../mcp/server");
 const children = [];
+const projects = [];
+
+function wlProject() {
+  const root = mkdtempSync(path.join(tmpdir(), "wl-kit-legacy-mcp-"));
+  projects.push(root);
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({
+    devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } },
+  }));
+  return root;
+}
 
 function startServer() {
+  const root = wlProject();
   const child = spawn(process.execPath, [SERVER], {
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, WL_PROJECT_ROOT: path.resolve(__dirname, "missing-project") },
+    cwd: root,
+    env: { ...process.env, WL_PROJECT_ROOT: root },
   });
   children.push(child);
   const lines = createInterface({ input: child.stdout });
@@ -41,6 +53,7 @@ function startServer() {
 
 afterEach(() => {
   for (const child of children.splice(0)) child.kill();
+  for (const root of projects.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("MCP stdio server", () => {
@@ -119,6 +132,9 @@ describe("MCP stdio server", () => {
   });
 
   it("同一项目的两个写工具调用按顺序执行", async () => {
+    const root = wlProject();
+    const previousRoot = process.env.WL_PROJECT_ROOT;
+    process.env.WL_PROJECT_ROOT = root;
     const descriptor = HANDLERS.wls_standard_env_apply;
     const original = descriptor.handle;
     const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -148,6 +164,7 @@ describe("MCP stdio server", () => {
     } finally {
       descriptor.handle = original;
       write.mockRestore();
+      if (previousRoot === undefined) delete process.env.WL_PROJECT_ROOT; else process.env.WL_PROJECT_ROOT = previousRoot;
     }
   });
 

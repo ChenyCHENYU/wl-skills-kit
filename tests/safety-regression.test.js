@@ -56,6 +56,22 @@ describe("CLI 写删路径边界", () => {
     }
   });
 
+  it("mock-clean 发现深层独立项目时，保留整个待清理目录", () => {
+    const root = project();
+    const mock = path.join(root, "mock");
+    const child = path.join(mock, "sale", "nested-project");
+    fs.mkdirSync(child, { recursive: true });
+    fs.writeFileSync(path.join(child, "package.json"), '{"name":"independent-project"}');
+    fs.writeFileSync(path.join(mock, "normal.ts"), "keep on rejected preflight");
+    for (const args of [["--all"], ["--domain", "sale"]]) {
+      const result = run(root, "mock-clean", ...args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("独立项目");
+      expect(fs.existsSync(path.join(child, "package.json"))).toBe(true);
+      expect(fs.existsSync(path.join(mock, "normal.ts"))).toBe(true);
+    }
+  });
+
   it("clean 拒绝越界 manifest，并保留本地改过的受管文件", () => {
     const root = project();
     const manifestPath = path.join(root, ".wl-skills/state/kit/manifest.json");

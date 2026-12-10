@@ -21,6 +21,8 @@ const { TOOLS, HANDLERS } = require("./registry");
 const { validateSchema } = require("./schema-validator");
 const { validateRequest } = require("../lib/json-rpc-request.cjs");
 const observation = require("../lib/task-observability.cjs");
+const { compactTaskStatus } = require("../lib/task-status-view.cjs");
+const { projectToolContext, effectiveProjectKitProfile, projectMcpTools, profileInfo, profileBindingGuidance, profileCoverageNotice } = require("../lib/project/profile-catalog.cjs");
 
 const PKG = require("../package.json");
 const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -57,6 +59,21 @@ function registeredTool(name) {
   return Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
 }
 
+const LOCAL_TARGET_FIELDS = ["path", "sourcePath", "searchRoot", "scanPath", "reportPath", "inputPath", "outputPath", "leftPath", "rightPath",
+  "routeFile", "specPath", "payloadPath", "currentPath", "desiredPath", "paramsPath", "pageScope", "pageVerifier"];
+
+function serverToolContext(args = {}) {
+  const root = path.resolve(process.env.WL_PROJECT_ROOT || process.cwd());
+  const targets = [...(args.targets || []), ...LOCAL_TARGET_FIELDS.map((field) => args[field])]
+    .filter((value) => typeof value === "string" && value.trim());
+  return projectToolContext(root, targets);
+}
+
+function profileToolError(id, toolName, context) {
+  const reason = context.outside ? "工具目标超出当前 MCP 项目范围" : `当前项目预设 ${context.profile?.id || "未确认"} 未开放工具 ${toolName}`;
+  return sendError(id, -32601, reason);
+}
+
 async function dispatchTool(id, toolName, toolArgs) {
   if (invalidToolName(toolName)) return sendError(id, -32602, "工具 name 必须是非空 string");
   const desc = registeredTool(toolName);
@@ -70,6 +87,9 @@ async function dispatchTool(id, toolName, toolArgs) {
     sendError(id, -32602, `参数校验失败: ${inputValidation.errors.join("；")}`);
     return;
   }
+
+  const context = serverToolContext(toolArgs);
+  if (context.outside || !context.tools.includes(toolName)) return profileToolError(id, toolName, context);
 
   const configResult = resolveToolConfig(desc);
   if (configResult.error) {
@@ -116,7 +136,7 @@ async function executeTool(id, desc, toolArgs, config) {
   try {
     const execution = state.execution = beginToolExecution(desc, toolArgs, beginMcpTool);
     const handlerResult = await desc.handle(execution ? { ...toolArgs, runId: execution.metadata.runId } : toolArgs, config);
-    const normalized = normalizeHandlerResult(desc, handlerResult);
+    const normalized = normalizeHandlerResult(desc, handlerResult, toolArgs);
     const outputError = toolOutputError(desc, normalized);
     if (outputError) {
       const evidence = finish({ isError: true });
@@ -130,13 +150,20 @@ async function executeTool(id, desc, toolArgs, config) {
   }
 }
 
-function normalizeHandlerResult(desc, handlerResult) {
+function normalizeHandlerResult(desc, handlerResult, args) {
   const normalized = typeof handlerResult === "string" ? { text: handlerResult } : handlerResult;
   // Preserve legacy JSON text, and also expose a native structured payload.
   if (desc.observabilityAction && !normalized.structuredContent) {
     try { normalized.structuredContent = JSON.parse(normalized.text); } catch { /* Preserve the original response. */ }
   }
-  return normalized;
+  return desc.name === "wls_status" ? taskStatusAnswer(normalized, args.detail) : normalized;
+}
+
+function taskStatusAnswer(normalized, detail) {
+  const status = normalized.structuredContent;
+  if (!status || detail === "full") return normalized;
+  if (detail !== "summary" && status.kitProfile?.id !== "robot-admin") return normalized;
+  return { ...normalized, text: "", structuredContent: compactTaskStatus(status) };
 }
 
 function toolOutputError(desc, normalized) {
@@ -178,7 +205,11 @@ function receiptContent(desc, execution, record, text, mcpOutcome) {
   }
   const summary = observation.formatExecutionReceipt(current, { tool: desc.name, packageName: PKG.name, packageVersion: PKG.version, mcpOutcome });
   const body = String(text || "");
-  if (desc.observabilityAction) return [{ type: "text", text: summary + unavailable }, { type: "text", text: body }];
+  if (desc.observabilityAction) {
+    const content = [{ type: "text", text: summary + unavailable }];
+    if (body) content.push({ type: "text", text: body });
+    return content;
+  }
   return [{ type: "text", text: `${summary}${unavailable}\n\n${body}` }];
 }
 
@@ -218,16 +249,28 @@ function initialize(id, params) {
   const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
     ? requestedVersion
     : SUPPORTED_PROTOCOL_VERSIONS[0];
+  const context = serverToolContext();
+  const { profile, tools, scope } = context;
+  const activeProfile = effectiveProjectKitProfile(context);
+  const bindingGuidance = profileBindingGuidance(profile, scope)?.message || profileCoverageNotice(activeProfile) || "";
+  const dictGuidance = tools.includes("wls_dict_bootstrap") ? "如需同步线上字典，先用项目本地 dicts.ts 做预览并核对 planHash。" : "";
   sendResult(id, {
     protocolVersion,
     capabilities: { tools: {} },
     serverInfo: { name: "wl-skills", version: PKG.version },
-    instructions: "写操作默认先预览；仅在用户确认后传对应 confirm 参数。字典支持项目级自动发现；缺少 dicts.ts 时先 bootstrap 本地契约，线上发布只读取 dicts.ts 并校验 planHash。" + observation.MCP_RECEIPT_GUIDANCE,
+    instructions: `${activeProfile ? `工具按当前项目预设（${activeProfile.id}）提供。` : "当前可使用项目诊断工具。"}以 tools/list 和任务回执为准，写入按实际工具的确认条件执行。` + bindingGuidance + dictGuidance + observation.MCP_RECEIPT_GUIDANCE,
   });
 }
 
+function listProjectTools(id) {
+  const context = serverToolContext();
+  return sendResult(id, { tools: projectMcpTools(TOOLS, context),
+    _meta: { kit: { availability: "project", kitProfile: context.profile ? profileInfo(context.profile) : null, scope: context.scope.status,
+      profileBinding: profileBindingGuidance(context.profile, context.scope) } } });
+}
+
 const PARAMLESS_HANDLERS = {
-  "tools/list": (id) => sendResult(id, { tools: TOOLS }),
+  "tools/list": listProjectTools,
   ping: (id) => sendResult(id, {}),
 };
 
@@ -254,10 +297,6 @@ function startServer() {
     const msg = parseMessage(line);
     if (msg !== undefined) await handleMessage(msg);
   });
-
-  rl.on("close", () => {
-    process.exit(0);
-  });
 }
 
 // 仅在直接执行时启动监听；被 require（如测试）时不启动
@@ -272,14 +311,16 @@ if (require.main === module) {
  */
 function printBanner() {
   const projectRoot = process.env.WL_PROJECT_ROOT || process.cwd();
+  const context = serverToolContext();
   const lines = [
     "",
     "═══════════════════════════════════════════════════",
     `  wl-skills MCP Server v${PKG.version}`,
     "═══════════════════════════════════════════════════",
     `  项目根 (WL_PROJECT_ROOT): ${projectRoot}`,
-    `  已注册工具 (${TOOLS.length}):`,
-    ...TOOLS.map((t) => `    • ${t.name}`),
+    `  当前预设: ${context.profile?.valid ? context.profile.id : "未确认"}`,
+    `  当前项目可用工具 (${context.tools.length}):`,
+    ...context.tools.map((name) => `    • ${name}`),
     "═══════════════════════════════════════════════════",
     "",
   ];

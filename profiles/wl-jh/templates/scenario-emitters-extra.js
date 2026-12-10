@@ -1,6 +1,6 @@
 "use strict";
 
-const { CODEGEN_RENDER_REVISION } = require("./scenario-template");
+const { CODEGEN_RENDER_REVISION } = require("../../../lib/scenario-template");
 
 /**
  * lib/scenario-emitters-extra.js — tree-list / record-form / form-route / change-history 发射器
@@ -113,7 +113,7 @@ function emitTreeListVue(doc, form, helpers) {
   lines.push("          @reset=\"select\"");
   lines.push("        />");
   lines.push('        <BaseToolbar size="small" :items="toolbars" />');
-  lines.push(`        <div class="list-title">${doc.listTitle || doc.page}</div>`);
+  lines.push(`        <div class="list-title">${helpers.text(doc.listTitle || doc.page)}</div>`);
   lines.push("        <BaseTable");
   lines.push("          ref=\"tableRef\"");
   lines.push('          render-type="agGrid"');

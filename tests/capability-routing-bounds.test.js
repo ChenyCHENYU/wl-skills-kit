@@ -11,7 +11,7 @@ const roots = [];
 function project(adopted = true, platform = "pc") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wl-kit-explicit-"));
   roots.push(root);
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ private: true, dependencies: adopted ? { "@agile-team/wl-skills-kit": "*", vue: "^3.4.0" } : {} }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ private: true, dependencies: adopted ? { "@agile-team/wl-skills-kit": "*", vue: "^3.4.0" } : {}, wlSkills: { kit: { profile: "wl-jh" } } }));
   fs.writeFileSync(path.join(root, ".wl-skills-scope.json"), JSON.stringify({ schemaVersion: 1, projectType: platform }));
   fs.mkdirSync(path.join(root, "node_modules/@agile-team"), { recursive: true });
   fs.symlinkSync(packageRoot, path.join(root, "node_modules/@agile-team/wl-skills-kit"), "dir");

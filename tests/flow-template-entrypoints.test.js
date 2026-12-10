@@ -41,7 +41,7 @@ afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: tru
 describe("approval flow CLI and MCP", () => {
   it("generates, validates through stdio and reads the same run in an adopted project", () => {
     const root = project();
-    expect(cli(root, "init").status).toBe(0);
+    expect(cli(root, "init", "--kit-profile", "wl-jh").status).toBe(0);
     const runId = "approval-demo";
     writeJson(root, "generate.json", { spec: { code: "APPROVAL_DEMO", name: "验收用审批", pattern: "single", steps: [
       { key: "review", name: "审核", approver: { mode: "users", users: ["000001"] } },
@@ -63,6 +63,7 @@ describe("approval flow CLI and MCP", () => {
 
   it("publishes the six approval flow tools and rejects remote operations without project configuration", () => {
     const root = project();
+    expect(cli(root, "init", "--kit-profile", "wl-jh").status).toBe(0);
     const listed = mcp(root, "tools/list").result.tools.filter(tool => tool.name.startsWith("wls_flow_"));
     expect(listed.map(tool => tool.name).sort()).toEqual(["wls_flow_change", "wls_flow_diff", "wls_flow_generate", "wls_flow_plan", "wls_flow_query", "wls_flow_validate"]);
     expect(listed.find(tool => tool.name === "wls_flow_change")._meta.wl.businessReadOnly).toBe(false);
@@ -106,6 +107,7 @@ describe("approval flow CLI and MCP", () => {
 
   it("keeps successful remote readback in task evidence when the local flow plan archive failed", () => {
     const root = project();
+    expect(cli(root, "init", "--kit-profile", "wl-jh").status).toBe(0);
     const desc = registry.HANDLERS.wls_flow_change;
     const planHash = "a".repeat(64);
     const execution = integration.beginMcpTool(desc, { operation: "activate", confirmApply: true, planHash, runId: "flow-receipt-partial" }, { root });

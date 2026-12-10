@@ -101,6 +101,23 @@ function makeLegacyProject() {
 }
 
 describe("standard-env profiles", () => {
+  it("拒绝把标准环境迁移写入嵌套工程，所有配置保持原样", () => {
+    const project = makeLegacyProject();
+    try {
+      const current = fs.readFileSync(path.join(project, ".env"), "utf8");
+      const nested = path.join(project, "vite/config");
+      fs.mkdirSync(nested, { recursive: true });
+      fs.writeFileSync(path.join(nested, "package.json"), '{"name":"independent-config"}');
+      const options = { profile: "walsin", moduleName: "safe" };
+      expect(() => standardEnv.planStandardEnv(project, options)).toThrow(/项目边界/);
+      expect(() => standardEnv.applyStandardEnv(project, { ...options, confirmApply: true })).toThrow(/项目边界/);
+      expect(fs.readdirSync(nested)).toEqual(["package.json"]);
+      expect(fs.readFileSync(path.join(project, ".env"), "utf8")).toBe(current);
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it("reports missing standard files when verifying a legacy app against a profile", () => {
     const project = makeLegacyProject();
     try {

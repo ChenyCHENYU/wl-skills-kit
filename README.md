@@ -19,7 +19,7 @@
 
 ## 你可以用它做什么
 
-Kit 面向**已接入的 PC Vue 3 / Web 管理端**。在实际项目根目录安装，多项目工作区中的每个工程独立判断。UniApp、小程序、App、PDA 和移动 H5 沿用各自工具链。AI Skill 模板包 v2.34.0 提供 14 条编码规范、14 个 AI Skill 和 40 个 MCP Tool。已安装版本的可用能力以 `wl-skills protocol describe` 为准。[项目适用范围](./docs/project-scope.md)
+Kit 面向**已接入的 PC Vue 3 / Web 管理端**。在实际项目根目录安装，多项目工作区中的每个工程独立判断。UniApp、小程序、App、PDA 和移动 H5 沿用各自工具链。AI Skill 模板包 v2.35.0 提供 14 条编码规范、14 个 AI Skill 和 40 个 MCP Tool。可用能力取决于项目绑定，可用 `wl-skills profile --json` 查看。[项目适用范围](./docs/project-scope.md) · [选择项目预设](./docs/kit-profiles.md)
 
 | 我想做 | 从这里开始 |
 | --- | --- |
@@ -36,7 +36,8 @@ Kit 面向**已接入的 PC Vue 3 / Web 管理端**。在实际项目根目录�
 
 ```sh
 pnpm add -D -E @agile-team/wl-skills-kit
-pnpm exec wl-skills init --hosts codex
+pnpm exec wl-skills profile --kit-profile wl-jh
+pnpm exec wl-skills init --kit-profile wl-jh --hosts codex
 pnpm exec wl-skills check
 ```
 

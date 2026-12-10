@@ -42,7 +42,8 @@ describe("Kilo Code 原生适配", () => {
     expect(guidance).toContain("node node_modules/@agile-team/wl-skills-kit/bin/wl-skills.js task");
     expect(guidance).toMatch(/当前宿主已连接本项目的 Kit MCP[^\n]+wls_task[^\n]+wls_status/);
     expect(guidance).toMatch(/只查能力或解释用法[^\n]+wls_route[^\n]+wls_explain[^\n]+保持只读/);
-    expect(guidance).toMatch(/要求实际预览[^\n]+`task`[^\n]+MCP 的预览[^\n]+不提交写入/);
+    expect(guidance).toMatch(/项目预设[^\n]+`task`[^\n]+当前项目已开放的预览入口/);
+    expect(configs.get(".agents/skills/wl-skills-kit/SKILL.md")).not.toMatch(/菜单新增|字典同步|wls_menu_|wls_dict_/);
     expect(guidance).toContain("两个入口均不可用时，直接说明当前未执行");
     expect(guidance).toContain("传给 `task` 的是用户原始任务");
     expect(guidance).toMatch(/MCP 被宿主审批拦截时[^\n]+当前未执行和审批状态/);

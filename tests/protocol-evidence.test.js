@@ -9,7 +9,7 @@ const { protocol, runOperation } = require("../lib/protocol-cli");
 
 function tempRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wl-kit-evidence-"));
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" } }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } } }));
   return root;
 }
 
@@ -49,15 +49,16 @@ describe("证据闭环与严格断言（不得兜底通过）", () => {
 
   it("修改被追踪输入后旧证据标记过期（不得冒充当前结果）", () => {
     const root = tempRoot();
-    fs.mkdirSync(path.join(root, ".wl-skills", "standards"), { recursive: true });
-    fs.writeFileSync(path.join(root, ".wl-skills", "standards", "02-code-structure.md"), "v1");
-    const planned = protocol.request({ operation: "task", projectRoot: root, task: "校验页面规范", runId: "stale-run" }, runOperation);
+    const target = "src/views/Example/index.vue";
+    fs.mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
+    fs.writeFileSync(path.join(root, target), "<template><p>v1</p></template>");
+    const planned = protocol.request({ operation: "task", projectRoot: root, task: "校验页面规范", targets: [target], runId: "stale-run" }, runOperation);
     expect(planned.ok).toBe(true);
-    fs.writeFileSync(path.join(root, ".wl-skills", "standards", "02-code-structure.md"), "v2-changed");
+    fs.writeFileSync(path.join(root, target), "<template><p>v2</p></template>");
     const status = protocol.request({ operation: "status", projectRoot: root, runId: "stale-run" }, runOperation);
     const serialized = JSON.stringify(status.result);
     expect(serialized).not.toContain('"validationStatus":"passed"');
-    if ("planStale" in status.result) expect(status.result.planStale).toBe(true);
+    expect(status.result.planStale).toBe(true);
   });
 
   it("空检查集不得判定为通过", () => {

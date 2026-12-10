@@ -18,7 +18,7 @@ test('当前请求、否定、历史引用与只讨论：公开协议精确回�
     assert.equal(result.status,0,result.stderr || result.stdout);return result.stdout;
   };
   try {
-    fs.writeFileSync(path.join(project,'package.json'),JSON.stringify({private:true,devDependencies:{[pkg.name]:'*'}}));
+    fs.writeFileSync(path.join(project,'package.json'),JSON.stringify({private:true,devDependencies:{[pkg.name]:'*'},wlSkills:{kit:{profile:'wl-jh'}}}));
     run(['init']);
     for(const row of cases){
       if(row.javaProject)fs.writeFileSync(path.join(project,'pom.xml'),'<project><modelVersion>4.0.0</modelVersion><groupId>audit</groupId><artifactId>fixture</artifactId><version>1</version></project>');

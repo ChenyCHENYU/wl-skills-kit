@@ -1,0 +1,324 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, it } from "vitest";
+import { compileScenario, scenarioProjectRequirements, verifyScenarioRender } from "../lib/scenario-compiler.js";
+import { parse } from "@vue/compiler-sfc";
+import { parse as parseScript } from "@babel/parser";
+
+const bin = fileURLToPath(new URL("../bin/wl-skills.js", import.meta.url));
+
+const robot = {
+  kind: "wl-scenario",
+  schemaVersion: 1,
+  generator: { profile: "robot-admin", revision: 2 },
+  pattern: "list",
+  renderTrack: "codegen",
+  page: "用户查询",
+  pageId: "ROBOT_USERS",
+  dir: "src/views/users",
+  componentName: "UserList",
+  createdOn: "2026-12-02",
+  rowKey: "id",
+  query: [{ name: "keyword", label: "用户名", type: "input" }],
+  columns: [{ name: "username", label: "用户名" }],
+  robotApi: { module: "@/api/users", export: "getUsersApi", rows: ["data", "list"], total: ["data", "total"] },
+};
+
+const listApi = `import { getData as read } from "@robot-admin/request-core/axios"
+import type { ListParams, UserRow } from "./users.contract"
+type Page<T> = { data: { list: T[]; total: number } }
+export const getUsersApi = (params: ListParams, signal?: AbortSignal): Promise<Page<UserRow>> => read("/sys/users", { params, signal })
+`;
+const usersContract = `interface Search { keyword: string; status: number }
+export interface ListParams extends Partial<Search> { page: number; pageSize: number }
+export interface UserRow { id: string; username: string; email?: string; tags: string[] }
+`;
+const latestRequest = `export const useLatestRequest = () => {
+  const run = (request: (signal: AbortSignal) => Promise<unknown>) => request(new AbortController().signal);
+  return { loading: { value: false }, run };
+}`;
+
+const robotV3 = { ...robot, generator: { profile: "robot-admin", revision: 3 }, createdOn: "2026-12-09 14:30:00" };
+const example = JSON.parse(readFileSync(new URL("../profiles/robot-admin/templates/list.scenario.example.json", import.meta.url), "utf8"));
+const autoImportDeclaration = "export {}\ndeclare global {\n" +
+  ["onMounted", "reactive", "ref", "shallowRef", "useLatestRequest", "NAlert", "NButton", "NCard", "NSpace", "NInput"]
+    .map(name => `  const ${name}: unknown\n`).join("") + "}";
+const componentDeclaration = "export {}\ndeclare module 'vue' {\n  export interface GlobalComponents {\n" +
+  "    C_Icon: unknown\n    C_Table: unknown\n  }\n}";
+
+const legacy = {
+  kind: "wl-scenario",
+  schemaVersion: 1,
+  pattern: "list",
+  renderTrack: "codegen",
+  page: "用户查询",
+  pageId: "WL_USERS",
+  dir: "src/views/users",
+  serviceShort: "sys",
+  resourceName: "users",
+  tableCid: "sys-users",
+  columns: [{ name: "username", label: "用户名" }],
+};
+
+it("RobotAdmin 使用项目 API 和 C_Table；逐字节验证由历史生成器决定", () => {
+  const { files } = compileScenario(robot, { profileId: "robot-admin" });
+  expect(files["index.vue"]).toContain("<C_Table");
+  expect(Object.values(files).join("\n")).not.toMatch(/BaseTable|jh-pagination|@jhlc/);
+  expect(files["useList.ts"]).toContain("useLatestRequest");
+  expect(files["useList.ts"]).toContain('response["data"]["total"]');
+  expect(files["data.ts"]).toContain("StrictTableColumn<Row>");
+  expect(files["data.ts"]).toContain("Partial<Omit<Parameters<typeof fetchList>[0], 'page' | 'pageSize'>>");
+  expect(files["data.ts"]).toContain('"id" satisfies StableRowKey');
+  expect(files["data.ts"]).toContain('"keyword": ""\n} satisfies SearchFilters');
+  expect(verifyScenarioRender(robot, { readFile: name => files[name] }).ok).toBe(true);
+  expect(verifyScenarioRender(robot, { readFile: name => files[name] + " " }).issues).toHaveLength(3);
+  expect(compileScenario(legacy, { profileId: "robot-admin" }).ok).toBe(false);
+  expect(compileScenario(robot, { profileId: "wl-jh" }).ok).toBe(false);
+  expect(compileScenario(robot, { profileId: "common" }).ok).toBe(false);
+});
+
+it("新版加强行键类型且保留 RobotAdmin 旧生成器产物", () => {
+  const previous = { ...robot, generator: { profile: "robot-admin", revision: 1 } };
+  const { files } = compileScenario(previous);
+  expect(files["data.ts"]).toContain('"id" satisfies keyof Row');
+  expect(files["data.ts"]).not.toContain("StableRowKey");
+  expect(verifyScenarioRender(previous, { readFile: name => files[name] }).ok).toBe(true);
+  expect(verifyScenarioRender(robot, { readFile: name => files[name] }).issues.map(issue => issue.file)).toEqual(["data.ts"]);
+});
+
+it("RobotAdmin 修订 1 和 2 的历史产物保持发布前的逐字节摘要", () => {
+  const dataDigests = [
+    "c2d2879f15d71b65a819b19bc3d82731b5ca767f1953d46fbace0759ccec917b",
+    "2ffc6961b8a7f48a4ac76ab7aebdc99343ae21e60c7105086ccadc615360eb3a",
+  ];
+  for (const [index, hash] of dataDigests.entries()) {
+    const previous = { ...example, createdOn: "2026-12-02", generator: { profile: "robot-admin", revision: index + 1 } };
+    const { files } = compileScenario(previous);
+    expect(Object.fromEntries(Object.entries(files).map(([file, contents]) => [file, createHash("sha256").update(contents).digest("hex")]))).toEqual({
+      "index.vue": "db96f4ecf9c011d5103008b0ac40438fc84a0e4baeb824faa97bd0ecd4a5449c",
+      "data.ts": hash,
+      "useList.ts": "aaf988591240a89aaf83c08a9d93389d9e3b2ef8bf35c6a9ab6f4118830ae1f1",
+    });
+  }
+});
+
+it("RobotAdmin 修订 3 使用真实自动导入、语义图标和可重现的完整文件头", () => {
+  const page = "用户 '名称' \"引号\" \\ 路径\u2028换行 </script>";
+  const doc = { ...robotV3, page, author: "A --> </template> /* */\nB" };
+  const { files } = compileScenario(doc);
+  const view = files["index.vue"];
+  const parsed = parse(view);
+  expect(parsed.errors).toEqual([]);
+  expect(view.match(/-->/g)).toHaveLength(1);
+  expect(view).toContain("defineOptions({ name: 'UserList' })");
+  expect(view).toMatch(/<NButton\s+attr-type="submit"\s+type="primary"\s*>/u);
+  expect(view.match(/<template #icon>/g)).toHaveLength(3);
+  expect(view.match(/aria-hidden="true"/g)).toHaveLength(3);
+  for (const [action, icon] of [["查询", "search"], ["重置", "restart-alt"], ["重试", "refresh"]]) {
+    expect(view).toContain(`name="material-symbols:${icon}"`);
+    expect(view).toContain(action);
+  }
+  const { program } = parseScript(files["data.ts"], { plugins: ["typescript"], sourceType: "module" });
+  const title = program.body.find(node => node.declaration?.declarations?.[0]?.id.name === "title");
+  expect(title.declaration.declarations[0].init.value).toBe(page);
+  expect(files["data.ts"]).toContain("'id' satisfies StableRowKey");
+  expect(files["useList.ts"]).not.toMatch(/from 'vue'|from '.*useLatestRequest'/);
+  expect(files["useList.ts"]).toContain("const { loading, run } = useLatestRequest()");
+  expect(files["useList.ts"]).toContain("rowKey, type Row } from './data'");
+  for (const [file, text] of Object.entries(files)) {
+    expect(text).toContain("@Date: 2026-12-09 14:30:00");
+    expect(text).toContain("@LastEditors: A");
+    expect(text).toContain("@LastEditTime: 2026-12-09 14:30:00");
+    expect(text).toContain(`@FilePath: \\src\\views\\users\\${file}`);
+    expect(text).toContain("Copyright (c) 2026 by CHENY");
+  }
+  expect(verifyScenarioRender(doc, { readFile: name => files[name] }).ok).toBe(true);
+  expect(verifyScenarioRender(doc, { readFile: name => files[name] }, { outputDir: "src/views/other" }).errors).toEqual([
+    expect.stringContaining("与场景 dir"),
+  ]);
+  expect(compileScenario({ ...doc, createdOn: "2026-02-29 10:00:00" }).ok).toBe(false);
+  expect(compileScenario({ ...doc, createdOn: "2026-12-09 24:00:00" }).ok).toBe(false);
+  expect(compileScenario({ ...doc, createdOn: "2026-12-09" }).ok).toBe(false);
+  expect(compileScenario({ ...doc, dir: "src/views/../outside" }).ok).toBe(false);
+});
+
+it("RobotAdmin 修订 3 检查实际模板声明，按场景区分筛选组件", () => {
+  const [, , globals, components] = scenarioProjectRequirements(robotV3, { profileId: "robot-admin" });
+  expect(globals.inspect(autoImportDeclaration, "auto-imports.d.ts")).toBeNull();
+  expect(globals.inspect(autoImportDeclaration.replace("const ref:", "// const ref:"), "auto-imports.d.ts")).toContain("缺少 ref");
+  expect(globals.inspect(autoImportDeclaration.replace("declare global {", "declare module 'global' {"), "auto-imports.d.ts")).toContain("缺少 onMounted");
+  expect(components.inspect(componentDeclaration, "components.d.ts")).toBeNull();
+  const withoutInput = autoImportDeclaration.replace("NInput: unknown", "NDatePicker: unknown");
+  expect(globals.inspect(withoutInput, "auto-imports.d.ts")).toContain("缺少 NInput");
+  const bare = scenarioProjectRequirements({ ...robotV3, query: [] }, { profileId: "robot-admin" });
+  expect(bare[2].inspect(withoutInput, "auto-imports.d.ts")).toBeNull();
+});
+
+it("RobotAdmin 阻断不受支持的模板、自定义操作和缺少接口映射", () => {
+  expect(compileScenario({ ...robot, pattern: "master-detail" }).errors).toContain("RobotAdmin 生成器支持 list/codegen 普通查询列表");
+  expect(compileScenario({ ...robot, operations: [{ label: "移除" }] }).errors).toContain("RobotAdmin 普通查询列表暂未实现 operations");
+  expect(compileScenario({ ...robot, robotApi: { ...robot.robotApi, module: "@/api/../../outside" } }).ok).toBe(false);
+  expect(compileScenario({ ...robot, generator: { profile: "robot-admin", revision: 999 } }).ok).toBe(false);
+  expect(compileScenario({ ...robot, pageSzie: 40 }).errors).toEqual(expect.arrayContaining([expect.stringContaining("pageSzie")]));
+  expect(compileScenario({ ...robot, robotApi: { ...robot.robotApi, totla: [] } }).errors).toEqual(expect.arrayContaining([expect.stringContaining("totla")]));
+});
+
+it("RobotAdmin 仅接入可核实分页和取消行为的现有 GET 函数", () => {
+  const [api, request] = scenarioProjectRequirements(robot, { profileId: "robot-admin" });
+  const inspect = source => api.inspect(source, "src/api/users.ts", file => file === "src/api/users.contract.ts" ? usersContract : null);
+  expect(inspect(listApi)).toBeNull();
+  expect(inspect(listApi.replace("getUsersApi", "getAnotherApi"))).toContain("getUsersApi");
+  expect(inspect(listApi.replace("getData as read", "postData as read"))).toContain("非 GET");
+  expect(inspect(listApi.replace("{ params, signal }", "{ params }"))).toContain("未将 AbortSignal");
+  expect(inspect(listApi.replace("{ params, signal }", "{ params: { signal } }"))).toContain("未将 AbortSignal");
+  expect(inspect(listApi.replace("{ params, signal }", "{ signal }"))).toContain("未将分页参数");
+  expect(inspect(listApi.replace("{ params, signal }", "{ params: { list: params }, signal }"))).toContain("未将分页参数");
+  expect(inspect(listApi.replace("{ params, signal }", "{ params: { page: params.page, pageSize: 20 }, signal }"))).toContain("未将分页参数");
+  expect(inspect(listApi.replace("{ params, signal }", "{ params: { page: params.page, pageSize: params.pageSize }, signal }"))).toBeNull();
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> { read("/sys/users", { params }); return read("/sys/users/meta", { signal }); }'))).toContain("同一个 getData 调用");
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> { const options = { params: { ...params }, signal }; return read("/sys/users", options) }'))).toBeNull();
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> { const result = await read("/sys/users", { params, signal }); return result; }').replace('= (params:', '= async (params:'))).toBeNull();
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> { read("/sys/users", { params, signal }); return mockList(); }'))).toContain("核对实际 return");
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> { let result = read("/sys/users", { params, signal }); result = mockList(); return result; }'))).toContain("核对实际 return");
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> demoMode ? mockList() : read("/sys/users", { params, signal })'))).toBeNull();
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> regionalMode ? read("/sys/users", { params, signal }) : read("/sys/users/region", { params })'))).toContain("核对实际 return");
+  expect(inspect(listApi.replace("(params: ListParams, signal?: AbortSignal)", "(signal?: AbortSignal, opts = {})"))).toContain("分页参数");
+  expect(inspect(listApi.replace('=> read("/sys/users", { params, signal })',
+    '=> { const read = upsert; return read("/sys/users", { params, signal }) }'))).toContain("非 GET");
+  expect(request.inspect("export const useRequest = () => {}", "src/composables/useLatestRequest.ts")).toContain("useLatestRequest");
+  expect(request.inspect("export const useLatestRequest = () => ({ loading: false, run: 'unavailable' })", "src/composables/useLatestRequest.ts")).toContain("可调用的 run");
+  expect(request.inspect(latestRequest, "src/composables/useLatestRequest.ts")).toBeNull();
+});
+
+it("RobotAdmin 根据项目 TS 契约核对响应路径、主键、显示列和文本筛选", () => {
+  const inspect = (doc, source = listApi, response = usersContract) => {
+    const [api] = scenarioProjectRequirements(doc, { profileId: "robot-admin" });
+    return api.inspect(source, "src/api/users.ts", file => file === "src/api/users.contract.ts" ? response : null);
+  };
+  expect(inspect(robot)).toBeNull();
+  expect(inspect(robot, listApi.replace(": Promise<Page<UserRow>>", ""))).toContain("Promise 列表返回类型");
+  expect(inspect({ ...robot, rowKey: "email" })).toContain("rowKey（email）");
+  expect(inspect({ ...robot, rowKey: "tags" })).toContain("rowKey（tags）");
+  expect(inspect({ ...robot, columns: [{ name: "name" }] })).toContain("列字段 name");
+  expect(inspect({ ...robot, query: [{ name: "username" }] })).toContain("查询字段 username");
+  expect(inspect({ ...robot, query: [{ name: "status" }] })).toContain("查询字段 status");
+  expect(inspect(robot, listApi, usersContract.replace("pageSize: number", "pageSize: string"))).toContain("分页字段 pageSize");
+  expect(inspect(robot, listApi, usersContract.replace("pageSize: number", "pageSize: number; contextId: string"))).toContain("接口必填字段 contextId");
+  expect(inspect(robot, listApi, usersContract.replace("Partial<Search>", "Search"))).toContain("接口必填字段 status");
+  expect(inspect({ ...robot, query: [] }, listApi, usersContract.replace("pageSize: number", "pageSize: number; keyword: string"))).toContain("接口必填字段 keyword");
+  expect(inspect(robot, listApi, usersContract.replace("pageSize: number", "pageSize: number; keyword: string"))).toBeNull();
+  expect(inspect({ ...robot, robotApi: { ...robot.robotApi, rows: ["data", "records"] } })).toContain("robotApi.rows（data.records）");
+  expect(inspect({ ...robot, robotApi: { ...robot.robotApi, total: ["data", "list"] } })).toContain("robotApi.total（data.list）");
+  expect(inspect(robot, listApi.replace("data: {", "data?: {"))).toContain("为必有的数组");
+  expect(inspect(robot, listApi, null)).toContain("rowKey（id）");
+  const [api] = scenarioProjectRequirements(robot, { profileId: "robot-admin" });
+  const contracts = new Map([["src/api/users.contract.ts", "export {"], ["src/api/users.contract/index.ts", usersContract]]);
+  expect(api.inspect(listApi, "src/api/users.ts", file => contracts.get(file) ?? null)).toContain("rowKey（id）");
+});
+
+it("RobotAdmin 识别保留同一次 GET 分页结果的行映射，并拒绝无法核实的改写", () => {
+  const [api] = scenarioProjectRequirements(robotV3, { profileId: "robot-admin" });
+  const inspect = source => api.inspect(source, "src/api/users.ts", file => file === "src/api/users.contract.ts" ? usersContract : null);
+  const source = listApi.replace('=> read("/sys/users", { params, signal })', `=> {
+    if (isMockDataMode()) {
+      const response = await sampleRows()
+      return { ...response, data: { list: [], total: 0 } }
+    }
+    const response = await read("/sys/users", { params, signal })
+    return { ...response, data: { ...response.data, list: response.data.list.map(row => ({ ...row })) } }
+  }`).replace("const getUsersApi = (", "const getUsersApi = async (");
+  const valid = `import { isMockDataMode } from "@/config/dataMode"\n${source}`;
+  expect(inspect(valid)).toBeNull();
+  expect(inspect(source)).toContain("核对实际 return");
+  expect(inspect(valid.replace("...response.data, list:", "...response.data, total: 999, list:"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("...response.data, list:", "...response.data, ...otherPage, list:"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("response.data.list.map", "otherResponse.data.list.map"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("row => ({ ...row })", "async row => ({ ...row })"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("row => ({ ...row })", "row => (response.data.total = 0, { ...row })"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("    const response = await read", "    if (alternate) return getAnotherList(params, signal)\n    const response = await read"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("    const response = await read", "    read('/other', { params, signal })\n    const response = await read"))).toContain("核对实际 return");
+  expect(inspect(valid.replace("    return { ...response, data: { ...response.data", "    response.data.total = 0\n    return { ...response, data: { ...response.data"))).toContain("核对实际 return");
+});
+
+it("RobotAdmin 正确转义页头并在请求失败时暂停表格分页", () => {
+  const { files } = compileScenario({ ...robot, author: "测试 ---> <template>边界</template>" }, { profileId: "robot-admin" });
+  const view = files["index.vue"];
+  const result = parse(view);
+  expect(result.errors).toEqual([]);
+  expect(result.descriptor.template.content).toContain("<C_Table");
+  expect(view.match(/-->/g)).toHaveLength(1);
+  expect(view).toMatch(/<C_Table\s+v-else/);
+  expect(files["useList.ts"]).not.toContain("total.value = 0");
+});
+
+it("CLI 检查准备条件、预览不写文件、切换预设后旧产物仍可验证", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "wl-scenario-profile-"));
+  const run = (...args) => spawnSync(process.execPath, [bin, "scenario", ...args], { cwd: root, encoding: "utf8" });
+  try {
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "robot-admin" } } }));
+    writeFileSync(path.join(root, "robot.json"), JSON.stringify(robot));
+    writeFileSync(path.join(root, "legacy.json"), JSON.stringify(legacy));
+    expect(run("render", "--input", "robot.json", "--confirm").status).toBe(1);
+    mkdirSync(path.join(root, "src/api"), { recursive: true });
+    mkdirSync(path.join(root, "src/composables"), { recursive: true });
+    writeFileSync(path.join(root, "src/api/users.ts"), listApi.replace("getData as read", "postData as read"));
+    writeFileSync(path.join(root, "src/api/users.contract.ts"), usersContract);
+    writeFileSync(path.join(root, "src/composables/useLatestRequest.ts"), latestRequest);
+    const blocked = JSON.parse(run("validate", "--input", "robot.json", "--json").stdout);
+    expect(blocked).toMatchObject({ ok: true, ready: false, gaps: [expect.stringContaining("非 GET")] });
+    expect(run("render", "--input", "robot.json").status).toBe(1);
+    expect(run("render", "--input", "robot.json", "--confirm").status).toBe(1);
+    expect(existsSync(path.join(root, robot.dir))).toBe(false);
+    writeFileSync(path.join(root, "src/api/users.ts"), listApi);
+    expect(JSON.parse(run("validate", "--input", "robot.json", "--json").stdout)).toMatchObject({ ok: true, ready: true, gaps: [] });
+    expect(run("render", "--input", "legacy.json", "--confirm").status).toBe(1);
+    expect(run("render", "--input", "robot.json").status).toBe(0);
+    expect(existsSync(path.join(root, robot.dir))).toBe(false);
+    mkdirSync(path.join(root, "another-kit-app"), { recursive: true });
+    writeFileSync(path.join(root, "another-kit-app/package.json"), JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
+    const nested = run("render", "--input", "robot.json", "--output", "another-kit-app/src/views/users", "--confirm");
+    expect(nested.status).toBe(1);
+    expect(nested.stderr).toContain("目标位于另一个项目边界");
+    expect(existsSync(path.join(root, "another-kit-app/src"))).toBe(false);
+    expect(run("render", "--input", "robot.json", "--confirm").status).toBe(0);
+    expect(readFileSync(path.join(root, robot.dir, "index.vue"), "utf8")).toContain("<C_Table");
+    expect(run("verify", "--input", "robot.json", "--page", robot.dir).status).toBe(0);
+
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
+    expect(run("verify", "--input", "robot.json", "--page", robot.dir).status).toBe(0);
+    expect(run("render", "--input", "legacy.json", "--output", "src/views/wl-users", "--confirm").status).toBe(0);
+
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "robot-admin" } } }));
+    expect(run("verify", "--input", "legacy.json", "--page", "src/views/wl-users").status).toBe(0);
+
+    const modern = { ...robotV3, dir: "src/views/modern-users" };
+    writeFileSync(path.join(root, "modern.json"), JSON.stringify(modern));
+    expect(JSON.parse(run("validate", "--input", "modern.json", "--json").stdout)).toMatchObject({
+      ok: true, ready: false, gaps: [expect.stringContaining("auto-imports.d.ts"), expect.stringContaining("components.d.ts")],
+    });
+    mkdirSync(path.join(root, "src/types"), { recursive: true });
+    writeFileSync(path.join(root, "src/types/auto-imports.d.ts"), autoImportDeclaration);
+    writeFileSync(path.join(root, "src/types/components.d.ts"), componentDeclaration);
+    expect(JSON.parse(run("validate", "--input", "modern.json", "--json").stdout)).toMatchObject({ ok: true, ready: true, gaps: [] });
+    const override = run("render", "--input", "modern.json", "--output", "src/views/other", "--confirm", "--json");
+    expect(override.status).toBe(1);
+    expect(JSON.parse(override.stdout).errors).toEqual([expect.stringContaining("与场景 dir")]);
+    expect(existsSync(path.join(root, "src/views/other"))).toBe(false);
+    expect(run("render", "--input", "modern.json", "--output", `./${modern.dir}/`, "--confirm").status).toBe(0);
+    expect(run("verify", "--input", "modern.json", "--page", modern.dir).status).toBe(0);
+    expect(run("verify", "--input", "modern.json", "--page", robot.dir).status).toBe(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

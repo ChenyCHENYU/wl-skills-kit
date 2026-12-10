@@ -135,7 +135,7 @@ for (const action of ["init", "update", "clean"]) {
 }
 
 test("generated launch works from a foreign cwd and routes against WL_PROJECT_ROOT", () => {
-  const root = project(); const foreign = project(); run(root, ["init", "--hosts", "codex", "--mcp"]);
+  const root = project(); const foreign = project(); run(root, ["init", "--hosts", "codex", "--mcp", "--kit-profile", "wl-jh"]);
   const parsed = format.document(read(root, ".codex/config.toml"), "toml", ".codex/config.toml");
   const launch = parsed.mcp_servers[serverKey];
   const input = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "wls_route", arguments: { task: "创建10个菜单" } } };

@@ -21,6 +21,7 @@
 | `kind` / `schemaVersion` | 固定 `wl-scenario` / `1` |
 | `templateId` / `domain` / `matchHints` | 模板层标识与命中提示（编译忽略） |
 | `pattern` / `renderTrack` | 模式注册表键 + 轨道（codegen / runtime），必须与注册表一致 |
+| `generator` | 固定生成器预设及修订。新 WL 从规格转换使用 `{"profile":"wl-jh","revision":2}`，未声明的旧 WL 场景保持原生成器。 |
 | `renderRevision` | 可选的产物版本。缺省或 `1` 使用既有输出。codegen 的 `2` 启用首屏失败恢复、表单标签和已修复的生成细节。 |
 | `page` / `pageId` / `dir` | 页面中文名 / 项目内稳定唯一 ID / 输出目录 |
 | `serviceShort` / `resourceName` / `apiConfig` | API 路径推导（`/{service}/{resource}/{op}`）或显式覆盖 |
@@ -47,7 +48,7 @@
 
 ## 双轨产物
 
-`scenario verify` 依据输入 JSON 选择生成版本，并对对应产物逐字节核对。新版列表模板与 `scenario from-spec` 产生的 codegen JSON 写入 `renderRevision: 2`，已有场景可在确定需要升级时显式改为 `2`，预览生成文件后再确认写入。`scenario extract` 从生成标记恢复版本，优先保留原表格 CID。
+`scenario verify` 依据输入 JSON 选择生成版本，并对对应产物逐字节核对。新版列表模板与 `scenario from-spec` 产生的 codegen JSON 写入 `renderRevision: 2`，已有场景按原版本复验。明确升级时一起核对 `generator` 和 `renderRevision`，预览确认差异后再写入。`scenario extract` 从生成标记恢复版本，优先保留原表格 CID。
 
 列表、树表和主从表的版本 `2` 在挂载阶段接住已由请求层反馈的失败，并恢复表格加载状态。配置中的普通查询和自定义动作仍走各自的调用入口。runtime 场景的请求与加载生命周期由项目提供的渲染器负责。
 
@@ -132,6 +133,6 @@ Token 估算方法（disclosed）：`ceil(ASCII非空白/4 + CJK×1.2)`。AI 路
 - **非列表分页页面**（record-form / form-route / change-history）：page-spec 投影不含 query/columns
   （S1~S5 列表比对不适用），结构真值由 W1 字节级防漂移兜底；record-form/form-route 的
   formSections 经 `@wl-scenario-section` 标记字节级往返
-- from-spec 转换的业务按钮 handler 为 TODO stub，人工实现前不建议 render --confirm
+- from-spec 转换的业务按钮 handler 为 TODO stub，未实现的操作会阻止 render。用 `scenario validate --json` 查看具体待补项。生成成功后仍需用实际接口契约、项目类型和交互结果验收。
 - mock 文件不参与确定性渲染（按 mockPolicy 由 page-codegen 主流程处理）
 - 弹窗表单（list/tree-list/master-detail）归一为 base 分区；多分区弹窗走 FORM_ROUTE pattern

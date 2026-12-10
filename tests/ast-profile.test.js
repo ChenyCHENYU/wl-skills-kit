@@ -18,6 +18,7 @@ function project(size) {
   profile.transport.pagination.defaultSize = 20;
   profile.transport.pagination.maxSize = 1000;
   const files = {
+    "package.json": JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }),
     ".wl-skills/contracts/wl-delivery-profile.v1.json": JSON.stringify(profile),
     "src/views/profile-case/index.vue": `<template><div /></template><script setup lang="ts">const ready = true;</script>`,
     "src/views/profile-case/data.ts": `export const page = { current: 1, size: ${size} };`,

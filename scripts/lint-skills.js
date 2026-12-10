@@ -210,8 +210,9 @@ function assertRuleImplemented(rule, sources) {
     return;
   }
   const coverage = fs.readFileSync(coveragePath, "utf8");
+  const astExecutors = ["lib/ast-rules.js", "profiles/wl-jh/legacy-table-rules.cjs", "lib/typescript-check.cjs"];
   const sources = [
-    "lib/ast-rules.js",
+    ...astExecutors,
     "lib/page-spec.js",
     "lib/dict-contract.js",
     "lib/dict-project.js",
@@ -226,7 +227,7 @@ function assertRuleImplemented(rule, sources) {
 
   // 编号注册表中的每条 AST 规则都必须能在执行器中被实际报告。
   // 这可防止仅更新帮助/文档而忘记接线，或新增实现后遗漏治理注册。
-  const astSource = [readOptionalSource("lib/ast-rules.js")];
+  const astSource = astExecutors.map(readOptionalSource);
   for (const rule of AST_RULE_IDS) assertRuleImplemented(rule, astSource);
 })();
 

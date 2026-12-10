@@ -11,7 +11,7 @@ const cli = path.resolve(import.meta.dirname, "../bin/wl-skills.js");
 const roots = [];
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kit-root-validation-")); roots.push(root);
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({devDependencies:{"@agile-team/wl-skills-kit":"*"}}));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({devDependencies:{"@agile-team/wl-skills-kit":"*"},wlSkills:{kit:{profile:"wl-jh"}}}));
   return root;
 }
 function page(root, directory) {

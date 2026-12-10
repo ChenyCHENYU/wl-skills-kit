@@ -1,7 +1,7 @@
 {
   "name": "@agile-team/wl-skills-kit",
-  "version": "2.34.0",
-  "description": "AI Skill 模板包 v2.34.0 — 14 条编码规范 + 14 个 AI Skill + 40 个 MCP Tool，独立 API 契约与前后端严格兼容",
+  "version": "2.35.0",
+  "description": "AI Skill 模板包 v2.35.0 — 14 条编码规范 + 14 个 AI Skill + 40 个 MCP Tool，独立 API 契约与前后端严格兼容",
   "packageManager": "pnpm@11.5.3",
   "bin": {
     "wl-skills": "bin/wl-skills.js"
@@ -12,6 +12,7 @@
     "files/",
     "lib/",
     "mcp/",
+    "profiles/",
     "docs/",
     "README.md",
     "CHANGELOG.md"

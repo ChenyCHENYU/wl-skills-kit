@@ -69,7 +69,7 @@ test("project configuration chooses hosts and aliases while explicit hosts overr
 
 test("legacy expanded migration retires owned copies while force preserves customized blocks and other packages", () => {
   const root = fixture();
-  succeeded(run(root, "init", "--integration", "expanded", "--hosts", "all", "--mcp"));
+  succeeded(run(root, "init", "--kit-profile", "wl-jh", "--integration", "expanded", "--hosts", "all", "--mcp"));
   fs.renameSync(path.join(root, currentManifest), path.join(root, legacyManifest));
   const file = path.join(root, "CLAUDE.md");
   const foreign = "\n<!-- wl-skills-bd:begin -->\nBackend project instructions.\n<!-- wl-skills-bd:end -->\n";
@@ -99,7 +99,7 @@ test("a new manifest coexisting with an unconsumed legacy manifest leaves the le
 
 test("expanded update retains locally modified guides and compact form tasks surface the project supplement", () => {
   const root = fixture();
-  succeeded(run(root, "init", "--integration", "expanded"));
+  succeeded(run(root, "init", "--kit-profile", "wl-jh", "--integration", "expanded"));
   const changed = new Map([
     [".wl-skills/standards/index.md", "# 生产域导航\n"],
     [".wl-skills/skills/_pipeline.md", "# 生产域流程\n"],
@@ -132,7 +132,7 @@ test("expanded update retains locally modified guides and compact form tasks sur
 
 test("failure at final manifest write rolls back migration files, configuration and ownership byte for byte", () => {
   const root = fixture();
-  succeeded(run(root, "init", "--integration", "expanded", "--hosts", "all", "--mcp"));
+  succeeded(run(root, "init", "--kit-profile", "wl-jh", "--integration", "expanded", "--hosts", "all", "--mcp"));
   fs.renameSync(path.join(root, currentManifest), path.join(root, legacyManifest));
   const preload = path.join(root, "fail-final-manifest.cjs");
   put(root, "fail-final-manifest.cjs", `const fs = require("node:fs");

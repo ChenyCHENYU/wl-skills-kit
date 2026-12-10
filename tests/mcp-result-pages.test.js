@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync as requireStat } from "node:fs";
 import { createHash } from "node:crypto";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { test } from "vitest";
 const SERVER = fileURLToPath(new URL("../mcp/server.js", import.meta.url));
+const CLI = fileURLToPath(new URL("../bin/wl-skills.js", import.meta.url));
 const TOOL = "wls_validate_page";
 const RECORDS = ".wl-skills/state/kit/runs";
 const FIRST = { path: "src/views", limit: 1, maxBytes: 4096 };
@@ -57,6 +58,7 @@ function startServer(root, server) {
 
 test("真实 MCP 续页只读同次快照，不新增回执；重新扫描产生新证据", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "wl-mcp-pages-"));
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "wl-jh" } } }));
   const server = startServer(root, SERVER);
   try {
     for (let i = 0; i < 12; i++) {
@@ -108,5 +110,69 @@ test("真实 MCP 续页只读同次快照，不新增回执；重新扫描产生
     assert.ok(fresh.result._meta?.wlExecution);
     assert.notEqual(recordDigest(root, RECORDS), before);
     assert.ok(total(unpack(fresh)) < total(initial));
+    const atSwitch = recordDigest(root, RECORDS);
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { "@agile-team/wl-skills-kit": "*" }, wlSkills: { kit: { profile: "robot-admin" } } }));
+    const previousProfile = await server.call({ resultCursor: next(initial) });
+    assert.equal(previousProfile.result.isError, true);
+    assert.match(previousProfile.result.content[0].text, /预设不匹配/);
+    assert.equal(recordDigest(root, RECORDS), atSwitch);
+  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+test("RobotAdmin 的大量动态表格绑定和路由证据按预算展示，完整检查保留在回执", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "wl-mcp-robot-summary-"));
+  const routes = "src/assets/data/dynamicRouter.json";
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({
+    dependencies: { vue: "*" }, devDependencies: { "@agile-team/wl-skills-kit": "*" },
+    wlSkills: { kit: { profile: "robot-admin" } },
+  }));
+  const server = startServer(root, SERVER);
+  try {
+    const page = path.join(root, "src/views/dynamic");
+    mkdirSync(page, { recursive: true });
+    const tableNodes = Array.from({ length: 100 }, (_, index) => `<C_Table :config="runtimeConfig${index}()" />`);
+    writeFileSync(path.join(page, "index.vue"), [
+      "<template><main>", ...tableNodes, "</main></template>",
+      '<script setup>defineOptions({ name: "DynamicTables" })</script>',
+    ].join("\n"));
+    for (let index = 0; index < 85; index++) {
+      writeFileSync(path.join(page, `Route${index}.vue`), "<template><main /></template>");
+    }
+    mkdirSync(path.dirname(path.join(root, routes)), { recursive: true });
+    writeFileSync(path.join(root, routes), JSON.stringify({
+      data: Array.from({ length: 85 }, (_, index) => ({
+        name: `route-${index}`, path: `/fixture/${index}`, component: `/dynamic/Route${index}`,
+      })),
+    }));
+
+    const scan = await server.call({ path: "src/views/dynamic" });
+    assert.notEqual(scan.result.isError, true, JSON.stringify(scan));
+    const view = unpack(scan);
+    assert.equal(view.validationStatus, "partial");
+    assert.equal(view.summary.unresolvedTableBindings, 100);
+    assert.equal(view.summary.unresolvedTables.length, 3);
+    assert.equal(view.summary.unresolvedTablesOmitted, 97);
+    assert.match(scan.result.content[0].text, /另有 97 处表格绑定/);
+    const scanReceipt = JSON.parse(readFileSync(path.resolve(root, scan.result._meta.wlExecution.receiptPath), "utf8"));
+    assert.equal(scanReceipt.summary.unresolvedTableBindings, 100);
+    assert.ok(scanReceipt.summary.unresolvedTables.length > view.summary.unresolvedTables.length);
+    const fullScan = spawnSync(process.execPath, [CLI, "validate", "src/views/dynamic", "--json"], { cwd: root, encoding: "utf8" });
+    assert.equal(fullScan.status, 0, fullScan.stderr);
+    assert.equal(JSON.parse(fullScan.stdout).summary.unresolvedTables.length, 100);
+
+    const routeScan = await server.call({ path: routes, maxBytes: 4096 });
+    assert.notEqual(routeScan.result.isError, true, JSON.stringify(routeScan));
+    const routeView = unpack(routeScan);
+    const routeCheck = routeView.summary.profileChecks.find(({ id }) => id === "robot-route-fixture");
+    assert.equal(routeCheck.status, "passed");
+    assert.equal(routeCheck.evidencePathCount, 86);
+    assert.equal(routeCheck.evidencePaths.length, 5);
+    assert.equal(routeCheck.evidencePathsOmitted, 81);
+    assert.match(routeScan.result.content[0].text, /完整路径见原回执/);
+    const routeReceipt = JSON.parse(readFileSync(path.resolve(root, routeView.receiptPath), "utf8"));
+    assert.equal(routeReceipt.checks.find(({ id }) => id === "robot-route-fixture").evidencePaths.length, 86);
+    const mcpReceipt = JSON.parse(readFileSync(path.resolve(root, routeScan.result._meta.wlExecution.receiptPath), "utf8"));
+    assert.deepEqual(mcpReceipt.checks, routeReceipt.checks);
+    assert.equal(mcpReceipt.checks.find(({ id }) => id === "validate").status, "skipped");
   } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 }, 30000);

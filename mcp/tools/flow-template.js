@@ -1,8 +1,8 @@
 "use strict";
 
-const { runFlowLocal } = require("../../lib/flow-template/tools");
+const runFlowLocal = (...args) => require("../../lib/flow-template/tools").runFlowLocal(...args);
 const { LOCAL_OPERATIONS, QUERY_OPERATIONS, CHANGE_OPERATIONS, PLAN_OPERATION, PAGE_LIMITS, QUERY_MODES, PROBE_MODES } = require("../../lib/flow-template/operations");
-const { handleFlowTemplate } = require("./flow-template-service");
+const handleFlowTemplate = (...args) => require("./flow-template-service").handleFlowTemplate(...args);
 
 const text = (description) => ({ type: "string", description });
 const object = (description) => ({ type: "object", description });
