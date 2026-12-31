@@ -52,9 +52,10 @@ export const modalConfig = {
   },
   formItems: [
     { name: "name", label: "名称", showColon: false, placeholder: "请输入名称" }
-  ] satisfies BaseFormItemDesc<any>[]
+  ] satisfies BaseFormItemDesc<Row>[]
 };
 
+/** 按当前树节点组织列表查询与编辑操作。 */
 export function createPage(
   modalRef: Ref<InstanceType<typeof CFormModal> | undefined>
 ) {

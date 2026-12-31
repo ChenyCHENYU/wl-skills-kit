@@ -1,18 +1,15 @@
 "use strict";
 
-const legacy = require("./scenario-compiler.js");
-const { CODEGEN_RENDER_REVISION, WL_JH_GENERATOR_V2_MARKER } = require("../../../lib/scenario-template.js");
+// Preserve the 2.36.0 module path for callers with a historical wl-jh draft.
+const pinned = require("./scenario-compiler-pinned.cjs");
 
 module.exports = {
-  ...legacy,
+  ...pinned,
   compileScenario(doc, options) {
-    const input = doc?.renderTrack === "codegen" && doc.renderRevision === undefined
-      ? { ...doc, renderRevision: CODEGEN_RENDER_REVISION }
-      : doc;
-    const result = legacy.compileScenario(input, { ...options, nativeRequestMethod: true });
-    if (result.ok) {
-      result.files["index.vue"] = `${WL_JH_GENERATOR_V2_MARKER}\n${result.files["index.vue"]}`;
+    if (doc?.generator && (doc.generator.profile !== "wl-jh" || doc.generator.revision !== 2)) {
+      return { ok: false, errors: ["该历史入口仅处理 wl-jh 修订 2"] };
     }
-    return result;
+    const input = doc && !doc.generator ? { ...doc, generator: { profile: "wl-jh", revision: 2 } } : doc;
+    return pinned.compileScenario(input, options);
   },
 };

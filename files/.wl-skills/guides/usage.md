@@ -8,11 +8,13 @@
 
 ```sh
 pnpm add -D --save-exact @agile-team/wl-skills-kit
-pnpm exec wl-skills init --hosts codex
+pnpm exec wl-skills init
 pnpm exec wl-skills doctor-host --host codex --json
 ```
 
-`init` 默认 compact：具体 Skill、规范和模板保留在已安装包内，项目仅保存选中宿主的薄入口、配置和本包状态。通过任务返回的完整路径按需读取资源，不要求项目根出现整套 `.wl-skills/skills`。需要把参考资源落到项目时显式使用 `--integration expanded`。多宿主用 `--hosts codex,claude,zcode`；MCP 必须显式 `--mcp`，详见 [MCP 接入](mcp-setup.md)。
+`init` 默认使用 compact，完整技能、规范和模板留在本地包内，按任务需要读取。只有 `--integration expanded` 才会复制参考资源。
+
+新项目默认选择 Codex。多人协作可使用 `--hosts codex,gemini,claude`，所选客户端默认接入 MCP。已保存停用设置的项目可用 `update --mcp` 恢复。具体操作见 [MCP 接入](mcp-setup.md)。
 
 已有项目更改过的 `.wl-skills/standards/index.md` 与 `.wl-skills/skills/_pipeline.md` 在升级时按项目文档保留。项目提供 `.wl-skills/standards/frontend-form-prompt.md` 时，命中表单与校验规范的任务会返回该文件及来源；compact 同样按需读取。
 
@@ -76,3 +78,17 @@ pnpm exec wl-skills clean --dry-run
 - [批量页面与菜单排序范围验收](change-scope.md)
 
 使用问题和模板贡献联系 CHENY。历史演进查包根 `CHANGELOG.md` 和 `docs/version-history.md`，不把旧安装路径当作当前协议。
+
+## 修复后自动复验
+
+```sh
+wl-skills task "修复订单页面表单偏差" --target src/views/orders --run-id orders-fix
+wl-skills fix src/views/orders --dry-run --json --run-id orders-fix
+# 确认预览，替换为本次输出的 planHash
+wl-skills fix src/views/orders --plan-hash "$PLAN_HASH" --run-id orders-fix --strict --json
+wl-skills status --run-id orders-fix --json
+```
+
+预览只读。带计划哈希应用时会核对预设、目标及改动前后内容。写入异常会撤回本轮仍可安全还原的内容。写入后重新读取文件，确认机械偏差消失，再按当前预设执行页面校验。再次运行即使没有可自动修复的内容，也会复查页面，保留仍需处理的语义错误。单文件修复只写该文件，必要时只读复查其所属页面。检查 `summary.repair.outsidePageChecks`、严格模式警告和未执行的类型检查。表单交互与接口回读需分别取证。
+
+单页复验额外记录入口直接静态导入的项目内 JS/TS 文件，以及同目录 `data.ts` 直接导入的脚本。依赖改动后，原验证结果会过期。这些文件只参与内容比对，不增加改写范围和已检查页面数。每个入口最多查看前 64 个相对路径或 `@/` 导入，每个脚本限 512 KiB。动态导入、自定义别名、更深依赖或整库扫描不保证覆盖，请用项目构建和实际场景补验。

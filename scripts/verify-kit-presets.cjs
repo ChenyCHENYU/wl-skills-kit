@@ -61,9 +61,9 @@ export const getItemListApi = (params: Query, signal?: AbortSignal): Promise<Res
   const run = <T>(request: (signal: AbortSignal) => Promise<T>) => request(new AbortController().signal)
   return { loading: { value: false }, run }
 }\n`);
-  const globals = ["onMounted", "reactive", "ref", "shallowRef", "useLatestRequest", "NAlert", "NButton", "NCard", "NSpace", "NInput"];
-  writeFixture(root, "src/types/auto-imports.d.ts", `export {}\ndeclare global {\n${globals.map(name => `  const ${name}: unknown`).join("\n")}\n}\n`);
-  writeFixture(root, "src/types/components.d.ts", "export {}\ndeclare module 'vue' {\n  export interface GlobalComponents {\n    C_Icon: unknown\n    C_Table: unknown\n  }\n}\n");
+  const { autoImportDeclaration, componentDeclaration } = require("../tests/fixtures/robot-declarations.cjs");
+  writeFixture(root, "src/types/auto-imports.d.ts", autoImportDeclaration);
+  writeFixture(root, "src/types/components.d.ts", componentDeclaration);
 }
 
 function kitFixtureScenario(profile, root) {

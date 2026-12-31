@@ -44,11 +44,7 @@ const latestRequest = `export const useLatestRequest = () => {
 
 const robotV3 = { ...robot, generator: { profile: "robot-admin", revision: 3 }, createdOn: "2026-12-09 14:30:00" };
 const example = JSON.parse(readFileSync(new URL("../profiles/robot-admin/templates/list.scenario.example.json", import.meta.url), "utf8"));
-const autoImportDeclaration = "export {}\ndeclare global {\n" +
-  ["onMounted", "reactive", "ref", "shallowRef", "useLatestRequest", "NAlert", "NButton", "NCard", "NSpace", "NInput"]
-    .map(name => `  const ${name}: unknown\n`).join("") + "}";
-const componentDeclaration = "export {}\ndeclare module 'vue' {\n  export interface GlobalComponents {\n" +
-  "    C_Icon: unknown\n    C_Table: unknown\n  }\n}";
+const { autoImportDeclaration, componentDeclaration } = require("./fixtures/robot-declarations.cjs");
 
 const legacy = {
   kind: "wl-scenario",
@@ -106,6 +102,120 @@ it("RobotAdmin 修订 1 和 2 的历史产物保持发布前的逐字节摘要",
   }
 });
 
+it("保留修订 3 的三份历史产物，组件选项从 RobotAdmin 修订 4 起生效", () => {
+  const previous = { ...example, generator: { profile: "robot-admin", revision: 3 } };
+  const { files } = compileScenario(previous);
+  expect(Object.fromEntries(Object.entries(files).map(([file, content]) => [file, createHash("sha256").update(content).digest("hex")]))).toEqual({
+    "index.vue": "bfbb9f6c64d6e96da0777e9b53612d90f6790455f078f568d894e9a554c56b2e",
+    "data.ts": "f8b98c2c133378587b756106bfccd3768a393b3154cb83b13ea717b99759d80c",
+    "useList.ts": "ace3a09b9f2758148cf1cdc8208b3a18619a9ed9a636494e648904dd044af194",
+  });
+  for (const doc of [previous, legacy]) expect(compileScenario({ ...doc, tableComponent: "MachTable" }).ok).toBe(false);
+  expect(compileScenario({ ...example, tableComponent: "unknown" }).ok).toBe(false);
+  expect(compileScenario({ ...example, generator: { ...example.generator, tableComponent: "MachTable" } }).ok).toBe(false);
+});
+
+it.each(["C_Table", "MachTable"])("修订 4 生成 %s 列表，保留真实根节点、离线图标和独立分页协议", tableComponent => {
+  const doc = { ...example, tableComponent };
+  const { files } = compileScenario(doc);
+  const snapshot = tableComponent === "C_Table" ? "b99bbecaca48ea1502f2ac746d2447a16f6f0983bd06f49e5c508a96b60975e0"
+    : "b24c5f591b34f719dc3671dae1529b3968198c136a497e609c80ca10b3a4c00f";
+  expect(createHash("sha256").update(JSON.stringify(files)).digest("hex")).toBe(snapshot);
+  const vue = files["index.vue"];
+  const controller = files["useList.ts"];
+  expect(parse(vue).errors).toEqual([]);
+  expect(vue).toContain("<section>");
+  expect(vue.match(/<NIcon /gu)).toHaveLength(3);
+  expect(vue).not.toMatch(/material-symbols|C_Icon/);
+  expect(controller).toContain("useLatestRequest()");
+  expect(verifyScenarioRender(doc, { readFile: name => files[name] }).ok).toBe(true);
+  if (tableComponent === "C_Table") {
+    expect(compileScenario(example).files).toEqual(files);
+    expect(vue).toContain("@pagination-change=");
+    expect(Object.values(files).join("")).not.toMatch(/MachTable|mach-table-vue/);
+  } else {
+    expect(vue).toContain("AsyncMachTable as MachTable");
+    expect(vue).toContain("@pagination-changed=");
+    expect(vue).toContain("mode: 'server'");
+    expect(controller).toContain("event.source === 'options'");
+    expect(files["data.ts"]).toContain("field: keyof Row");
+    expect(Object.values(files).join("")).not.toMatch(/C_Table|BaseTable|StrictTableColumn|jh-pagination/);
+    expect(verifyScenarioRender(example, { readFile: name => files[name] }).ok).toBe(false);
+  }
+});
+
+const detail = JSON.parse(readFileSync(new URL("../profiles/robot-admin/templates/list-detail.scenario.example.json", import.meta.url), "utf8"));
+it.each(["C_Table", "MachTable"])("修订 5 使用 %s 真实操作入口，抽屉只展示已声明字段", tableComponent => {
+  const doc = { ...detail, tableComponent };
+  const { files } = compileScenario(doc, { profileId: "robot-admin" });
+  const vue = files["index.vue"];
+  expect(parse(vue).errors).toEqual([]);
+  expect(vue).toContain("selectedRow[item.name] ?? '—'");
+  expect(vue).not.toMatch(/v-html|:actions=/);
+  expect(files["useList.ts"]).toContain("onDeactivated(closeDetail)");
+  expect(files["useList.ts"]).toContain("response['data']['pageSize'] !== pageSize.value");
+  if (tableComponent === "C_Table") expect(vue).toContain(':config="{ actions, pagination:');
+  else expect(files["data.ts"]).toContain("const action: VueColDef<Row>");
+  expect(verifyScenarioRender(doc, { readFile: name => files[name] }).ok).toBe(true);
+  expect(verifyScenarioRender({ ...doc, detailFields: doc.detailFields.slice(1) }, { readFile: name => files[name] }).ok).toBe(false);
+  for (const profileId of ["common", "wl-jh"]) expect(compileScenario(doc, { profileId }).ok).toBe(false);
+});
+
+it("拒绝旧场景夹带详情、空白或重复字段、单边分页映射和操作列冲突", () => {
+  for (const patch of [{ pattern: "list" }, { detailFields: [] }, { detailFields: [null] }, { detailFields: [...detail.detailFields, ...detail.detailFields] },
+    { columns: [{ name: "_actions", label: "占用" }] }, { robotApi: { ...detail.robotApi, pageSize: undefined } }]) {
+    expect(compileScenario({ ...detail, ...patch }).ok).toBe(false);
+  }
+  expect(compileScenario({ ...example, detailFields: detail.detailFields }).ok).toBe(false);
+  expect(compileScenario({ ...detail, robotApi: { ...detail.robotApi, page: detail.robotApi.total } }).errors.join(" ")).toContain("同一路径");
+});
+
+it("按项目契约核对详情字段、分页回显和抽屉组件绑定", () => {
+  const doc = { ...detail, columns: robot.columns, robotApi: robot.robotApi };
+  const inspect = (name, api = robot.robotApi, source = listApi) => {
+    const [read] = scenarioProjectRequirements({ ...doc, detailFields: [{ name, label: "展示" }], robotApi: api });
+    return read.inspect(source, "src/api/users.ts", () => usersContract);
+  };
+  expect(inspect("email")).toBeNull();
+  const adapt = extra => inspect("id", robot.robotApi, listApi.replace("{ params, signal }",
+    `{ params: { page: params.page, pageSize: params.pageSize${extra} }, signal }`));
+  expect(adapt("")).toContain("筛选字段 keyword");
+  expect(adapt(", keyword: ''")).toContain("筛选字段 keyword");
+  expect(adapt(", keyword: params.keyword?.trim()")).toBeNull();
+  expect(adapt(", keyword: `*${params.keyword}*`")).toBeNull();
+  expect(adapt(", search: params.keyword")).toBeNull();
+  for (const name of ["missing", "tags"]) expect(inspect(name)).toContain("详情字段 " + name);
+  const api = { ...robot.robotApi, page: ["data", "page"], pageSize: ["data", "pageSize"] };
+  expect(inspect("id", api)).toContain("robotApi.page");
+  expect(inspect("id", api, listApi.replace("total: number", "total: number; page: number; pageSize: number"))).toBeNull();
+  const [, , globals, components] = scenarioProjectRequirements(doc);
+  expect(globals.inspect(autoImportDeclaration, "auto-imports.d.ts")).toBeNull();
+  expect(components.inspect(componentDeclaration.replace("NDrawer:", "MyDrawer:"), "components.d.ts")).toContain("缺少 NDrawer");
+});
+
+it("RobotAdmin 窄构建仅从已启用的官方 Volar 声明补全缺少的 Naive 组件，不覆盖项目绑定", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "wl-naive-declarations-"));
+  try {
+    const [, , , components] = scenarioProjectRequirements(detail, { projectRoot: root });
+    const narrow = componentDeclaration.replace(/^ +N.+$/gmu, "");
+    const file = path.join(root, "node_modules/naive-ui/volar.d.ts");
+    mkdirSync(path.dirname(file), { recursive: true });
+    const volar = componentDeclaration.replaceAll("typeof import('naive-ui')", "(typeof import('naive-ui'))");
+    const inspect = (source = narrow, entry = "import 'naive-ui/volar'") => components.inspect(source, "components.d.ts",
+      name => name === "src/types/naive-ui.d.ts" ? entry : JSON.stringify({ dependencies: { "naive-ui": "2" } }));
+    expect(inspect()).toContain("缺少 NDrawer");
+    writeFileSync(file, volar);
+    expect(inspect()).toBeNull();
+    expect(inspect(narrow, "// import 'naive-ui/volar'")).toContain("缺少 NDrawer");
+    expect(inspect(narrow.replace("C_Table:", "NDrawer: typeof import('custom')['NDrawer']\n    C_Table:"))).toContain("custom");
+    expect(inspect(narrow.replace("C_Table:", "Missing:"))).toContain("缺少 C_Table");
+    writeFileSync(file, volar.replace("['NDrawer']", "['NDialog']"));
+    expect(inspect()).toContain("NDialog");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("RobotAdmin 修订 3 使用真实自动导入、语义图标和可重现的完整文件头", () => {
   const page = "用户 '名称' \"引号\" \\ 路径\u2028换行 </script>";
   const doc = { ...robotV3, page, author: "A --> </template> /* */\nB" };
@@ -152,10 +262,21 @@ it("RobotAdmin 修订 3 检查实际模板声明，按场景区分筛选组件",
   expect(globals.inspect(autoImportDeclaration.replace("const ref:", "// const ref:"), "auto-imports.d.ts")).toContain("缺少 ref");
   expect(globals.inspect(autoImportDeclaration.replace("declare global {", "declare module 'global' {"), "auto-imports.d.ts")).toContain("缺少 onMounted");
   expect(components.inspect(componentDeclaration, "components.d.ts")).toBeNull();
-  const withoutInput = autoImportDeclaration.replace("NInput: unknown", "NDatePicker: unknown");
+  const withoutInput = autoImportDeclaration.replace("NInput:", "NDatePicker:");
   expect(globals.inspect(withoutInput, "auto-imports.d.ts")).toContain("缺少 NInput");
   const bare = scenarioProjectRequirements({ ...robotV3, query: [] }, { profileId: "robot-admin" });
   expect(bare[2].inspect(withoutInput, "auto-imports.d.ts")).toBeNull();
+});
+
+it("RobotAdmin 核实同名组件的实际来源和具名导出，无法确认时保留缺口", () => {
+  const [, , globals, components] = scenarioProjectRequirements(robotV3);
+  const inspect = source => components.inspect(source, "components.d.ts");
+  expect(inspect(componentDeclaration.replace("naive-ui-components/C_Table", "naive-ui-components"))).toBeNull();
+  expect(inspect(componentDeclaration.replace("['C_Table']", "['C_Form']"))).toContain("C_Form");
+  expect(inspect(componentDeclaration.replace(/C_Table: .+/u, "C_Table: unknown"))).toContain("无法确认");
+  expect(inspect(componentDeclaration.replace(/C_Table: .+/u, "C_Table: typeof import('./Custom.vue')['default']"))).toContain("Custom.vue");
+  expect(globals.inspect(autoImportDeclaration.replace("naive-ui", "custom-ui"), "auto-imports.d.ts")).toContain("NAlert");
+  expect(globals.inspect(autoImportDeclaration.replace(".ref", "['ref']").replace("../composables", "@/composables"), "auto-imports.d.ts")).toBeNull();
 });
 
 it("RobotAdmin 阻断不受支持的模板、自定义操作和缺少接口映射", () => {
@@ -309,6 +430,12 @@ it("CLI 检查准备条件、预览不写文件、切换预设后旧产物仍可
     });
     mkdirSync(path.join(root, "src/types"), { recursive: true });
     writeFileSync(path.join(root, "src/types/auto-imports.d.ts"), autoImportDeclaration);
+    const custom = componentDeclaration.replace("@robot-admin/naive-ui-components/C_Table", "./Custom.vue");
+    writeFileSync(path.join(root, "src/types/components.d.ts"), custom);
+    const wrongComponent = run("render", "--input", "modern.json", "--confirm", "--json");
+    expect(wrongComponent.status).toBe(1);
+    expect(JSON.parse(wrongComponent.stdout).errors).toEqual([expect.stringMatching(/C_Table.*Custom.vue/u)]);
+    expect(existsSync(path.join(root, modern.dir))).toBe(false);
     writeFileSync(path.join(root, "src/types/components.d.ts"), componentDeclaration);
     expect(JSON.parse(run("validate", "--input", "modern.json", "--json").stdout)).toMatchObject({ ok: true, ready: true, gaps: [] });
     const override = run("render", "--input", "modern.json", "--output", "src/views/other", "--confirm", "--json");

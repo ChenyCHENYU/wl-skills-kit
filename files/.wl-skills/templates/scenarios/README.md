@@ -31,7 +31,7 @@ wl-skills scenario extract --page src/views/sale/customer --output contracts/cus
 
 ## 往返保证
 
-- codegen 新模板使用 `renderRevision: 2`，存量未声明版本的 JSON 继续按版本 `1` 生成和验证。升级时修改 JSON、预览后重新渲染并执行 `scenario verify`。重新提取时保留生成版本与现有表格 CID。
+- WL 新列表与树表使用 `generator.revision=3`，主从表使用 `generator.revision=4`。三者均为 `generator.profile=wl-jh`、`renderRevision=2`。存量 JSON 按原版本验证。升级前固定表格 CID，核对[主从关联配置](../../docs/scenario-template.md#主从表联动)，重新预览后再写入，最后执行 `scenario verify`。
 
 - **声明式核心**（query/columns/toolbar/operations/formSections/API/cid）：
   `extract(render(doc))` 与 `doc` 定点一致，`data.ts / index.vue / page-spec.json` 字节级还原；

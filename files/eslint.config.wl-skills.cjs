@@ -1,7 +1,8 @@
 /**
  * ESLint Flat Config 模板 — wl-skills-kit 生成
  *
- * init/update 时复制到业务项目根目录作为 eslint.config.cjs
+ * 项目没有既有 ESLint 配置时才使用此兼容模板。
+ * 优先由 Git Standards 生成单一入口，并按项目批准版本核对实际生效规则。
  * 适用于 Vue 3 + TypeScript 项目，与 wl-skills validate 的规则互补：
  *   - validate 负责"架构级"约束（页面结构、组件使用、AST 语义）
  *   - ESLint 负责"代码级"约束（语法质量、安全、未使用变量、属性顺序）
@@ -21,6 +22,21 @@ const pluginVue = require("eslint-plugin-vue");
 const vueParser = require("vue-eslint-parser");
 const tsParser = require("@typescript-eslint/parser");
 const tsPlugin = require("@typescript-eslint/eslint-plugin");
+
+// 仅当项目安装了提供页面规则的 Git Standards，才加载同一份检查。
+// 独立使用 Kit 时保留基础检查，验收时需明确这项差异。
+function projectPageChecks() {
+  let entry;
+  try {
+    entry = require.resolve("@robot-admin/git-standards");
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+  }
+  const create = entry && require(entry).createVuePageChecks;
+  if (typeof create === "function") return create();
+  console.warn("[Kit] 未找到 Git Standards 的 createVuePageChecks，当前仅加载 Kit 基础规则。");
+  return [];
+}
 
 module.exports = [
   {
@@ -77,7 +93,7 @@ module.exports = [
 
   // TypeScript: parser + recommended rules
   {
-    files: ["**/*.{ts,tsx,vue}"],
+    files: ["**/*.{ts,tsx,mts,cts,vue}"],
     languageOptions: {
       parser: vueParser,
       parserOptions: {
@@ -95,8 +111,9 @@ module.exports = [
     },
   },
 
-  // ── 项目专属规则（与 wl-skills-kit 14 条 standards 精确对齐）
+  // ── 项目基础规则。页面补充检查从后面的 Git Standards 配置加载。
   {
+    files: ["**/*.{ts,tsx,mts,cts,vue}"],
     rules: {
       // 允许存量边界类型；未使用变量和组件属于无效代码，必须清理。
       "no-undef": "off",
@@ -106,7 +123,10 @@ module.exports = [
         "error",
         { args: "all", argsIgnorePattern: "^_" },
       ],
-
+    },
+  },
+  {
+    rules: {
       // 05 日志: console.log 残留（允许 warn/error）
       "no-console": ["warn", { allow: ["warn", "error"] }],
 
@@ -120,4 +140,5 @@ module.exports = [
       "vue/no-unused-components": "error",
     },
   },
+  ...projectPageChecks(),
 ];

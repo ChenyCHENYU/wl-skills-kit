@@ -26,11 +26,19 @@ function bytes(root) {
     return [path.relative(root, full), fs.readFileSync(full).toString("base64")];
   }));
 }
-function request(root, name, input, operation = "task") {
+function request(root, name, input, operation = "task", assertBoundary = false) {
   const file = path.join(os.tmpdir(), `wl-scope-request-${process.pid}-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({ operation, task: tasks[name], projectRoot: root, targets: ["src/Page.vue"], ...input }));
   try {
     const run = spawnSync(process.execPath, [path.join(workspace, `wl-skills-${name}`, "bin", bins[name]), "protocol", "request", "--input-file", file, "--json"], { cwd: root, encoding: "utf8", timeout: 30000 });
+    if (assertBoundary) {
+      assert.equal(run.status, 2);
+      const { error } = JSON.parse(run.stdout);
+      assert.equal(error.code, "invalid-input");
+      assert.equal(error.field, "targets");
+      assert.match(error.message, /跨越工程/);
+      return;
+    }
     assert.equal(run.status, 0, run.stdout + run.stderr);
     const envelope = JSON.parse(run.stdout); assert.equal(envelope.ok, true);
     return envelope.result;
@@ -83,14 +91,24 @@ for (const name of names) {
   test(`${name}: parent installation does not adopt a nested uninstalled project`, (t) => {
     const root = fixture(t); json(root, MANIFESTS[name], { version: "1.0.0" });
     json(root, "opensource/package.json", { name: "uninstalled", dependencies: { vue: "3.4.0" } });
-    const before = bytes(root); const result = request(root, name, { targets: ["opensource/src/New.vue"] });
+    const before = bytes(root);
+    if (name === "kit") {
+      request(root,name,{targets:["opensource/src/New.vue"]},"task",true);
+      assert.deepEqual(bytes(root),before);
+    }
+    const result = name === "kit" ? request(path.join(root,"opensource"),name,{targets:["src/New.vue"]}) : request(root, name, { targets: ["opensource/src/New.vue"] });
     excluded(result, "not-applicable", "package-not-adopted-in-target-project");
     assert.equal(result.notice.projectRoot, path.join(root, "opensource")); assert.deepEqual(bytes(root), before);
   });
   test(`${name}: adopted nested project keeps receipt identity and writes in its own root`, (t) => {
     const root = fixture(t); json(root, MANIFESTS[name], { version: "1.0.0" });
     json(root, "adopted/package.json", { name: "adopted", devDependencies: { [`@agile-team/wl-skills-${name}`]: "1.0.0" } });
-    const before = bytes(root); const result = request(root, name, { targets: ["adopted/src/New.vue"], runId: `nested-${name}` });
+    const before = bytes(root);
+    if (name === "kit") {
+      request(root,name,{targets:["adopted/src/New.vue"]},"task",true);
+      assert.deepEqual(bytes(root),before);
+    }
+    const result = request(name === "kit" ? path.join(root,"adopted") : root, name, { targets: [name === "kit" ? "src/New.vue" : "adopted/src/New.vue"], runId: `nested-${name}` });
     const decision = result.decision || result;
     assert.equal(decision.scope.status, "applicable"); assert.equal(result.notice.projectRoot, path.join(root, "adopted"));
     assert.equal(result.runId, `nested-${name}`); assert.ok(result.notice.targets.every((target) => !target.startsWith("adopted/")));
@@ -100,7 +118,12 @@ for (const name of names) {
   test(`${name}: multi-project task requires split and never writes`, (t) => {
     const root = fixture(t);
     json(root, "a/package.json", { name: "a" }); json(root, "b/package.json", { name: "b" });
-    const before = bytes(root); excluded(request(root, name, { targets: ["a/src/New.vue", "b/src/New.vue"] }), "needs-context", "multiple-project-targets-split-required");
+    const before = bytes(root);
+    const input = { targets: ["a/src/New.vue", "b/src/New.vue"] };
+    if (name === "kit") {
+      request(root,name,input,"task",true);
+      assert.equal(resolveScope({ projectRoot: root, packageName: "@agile-team/wl-skills-kit", ...input }).scope.reason,"multiple-project-targets-split-required");
+    } else excluded(request(root,name,input), "needs-context", "multiple-project-targets-split-required");
     assert.deepEqual(bytes(root), before);
   });
   test(`${name}: malformed scope config is not an opt-in and never writes`, (t) => {

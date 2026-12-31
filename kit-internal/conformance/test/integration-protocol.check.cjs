@@ -62,6 +62,7 @@ for (const pkg of PACKAGES) {
       assert.equal(mcp.status, "not-provided"); assert.equal(mcp.transport, null);
     } else {
       assert.equal(mcp.status, "provided"); assert.equal(mcp.transport, "stdio");
+      assert.equal(mcp.defaultEnabled, true);
       assert.equal(mcp.packageName, pkg.npm); assert.equal(mcp.projectRootEnvironment, "WL_PROJECT_ROOT");
       assert.equal(mcp.hosts.find(host => host.hostId === "codex").layout.format, "toml");
       assert.equal(mcp.hosts.find(host => host.hostId === "zcode").layout.container.join("."), "mcp.servers");

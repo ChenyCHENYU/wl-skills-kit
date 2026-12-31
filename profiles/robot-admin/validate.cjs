@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { assertProjectOwnership } = require("../../lib/project/target-scope.cjs");
+const { templateBindings, matchesTemplateBinding } = require("./template-bindings.cjs");
 const { FIXTURE, inspectRoutes } = require("./route-validation.cjs");
 const { inspectDeliveryPolicy, isDeliveryFile } = require("./delivery-policy.cjs");
 const {
@@ -16,6 +17,7 @@ const RULES = {
   pageName: "ROBOT-PAGE-NAME",
   pageRoot: "ROBOT-PAGE-TRANSITION-ROOT",
   rowKey: "ROBOT-TABLE-ROW-KEY",
+  tableApi: "ROBOT-TABLE-API",
   pagination: "ROBOT-TABLE-REMOTE-PAGE",
 };
 
@@ -28,13 +30,9 @@ function isPackage(source, names) {
 }
 
 function importedTable(binding) {
-  if (isPackage(binding.source, MACH_PACKAGE)) {
-    return binding.imported === "MachTable" ? "MachTable" : null;
-  }
-  if (isPackage(binding.source, ROBOT_COMPONENTS)) {
-    return binding.imported === "C_Table" || binding.source === `${ROBOT_COMPONENTS}/C_Table` ? "C_Table" : null;
-  }
-  return null;
+  if (binding.source === MACH_PACKAGE && binding.imported === "MachTable") return "MachTable";
+  if (binding.source === `${MACH_PACKAGE}/async` && binding.imported === "AsyncMachTable") return "MachTable";
+  return matchesTemplateBinding("C_Table", binding) ? "C_Table" : null;
 }
 
 function findInvocation(program, test) {
@@ -94,27 +92,52 @@ function trackMachRegistration(registration, context) {
   context.track(registration.source);
 }
 
-function componentBinding(entry, tag) {
-  const direct = importBinding(entry, tag);
-  if (direct || !tag.includes("-")) return direct;
+function componentNames(tag) {
+  if (!tag.includes("-")) return [tag];
   const pascal = tag.split("-").map(part => part[0]?.toUpperCase() + part.slice(1)).join("");
-  return importBinding(entry, pascal) || importBinding(entry, pascal.replace(/^C(?=[A-Z])/u, "C_"));
+  return [tag, pascal, pascal.replace(/^C(?=[A-Z])/u, "C_")];
 }
 
-function knownTable(tag, entry, context) {
+function componentBinding(entry, tag) {
+  return componentNames(tag).map(name => importBinding(entry, name)).find(Boolean);
+}
+
+function registeredTable(tag, entry, context) {
+  const file = projectModule(context.root, entry.file, "@/types/components.d.ts");
+  if (!file) return undefined;
+  const source = context.read(file);
+  context.track(source);
+  const components = templateBindings(staticProgramSources(source), "components");
+  const name = componentNames(tag).find(candidate => components.has(candidate));
+  if (!name) return undefined;
+  const declared = components.get(name);
+  return declared ? importedTable(declared) : null;
+}
+
+function knownTable(element, entry, context) {
+  const { tag } = element;
   const binding = componentBinding(entry, tag);
-  if (binding) return importedTable(binding);
-  if (declarations(entry).some((declaration) => declaration.id.name === tag)) return null;
+  if (binding) return tableImport(binding, element, context);
   const name = normalizeTag(tag);
+  if (name !== "ctable" && name !== "machtable") return null;
+  if (componentNames(tag).some(local => hasLocalBinding(entry, local))) return null;
+  const declared = registeredTable(tag, entry, context);
+  if (declared !== undefined) return declared;
   if (name === "ctable") return "C_Table";
-  if (name === "machtable") {
-    const registration = globalMachRegistration(entry, context);
-    if (registration) {
-      trackMachRegistration(registration, context);
-      return "MachTable";
-    }
+  const registration = globalMachRegistration(entry, context);
+  if (!registration) return null;
+  trackMachRegistration(registration, context);
+  return "MachTable";
+}
+
+function tableImport(binding, element, context) {
+  const sync = binding.source === MACH_PACKAGE;
+  const asyncEntry = binding.source === `${MACH_PACKAGE}/async`;
+  if ((sync || asyncEntry) && binding.imported === "default") {
+    const component = sync ? "MachTable" : "AsyncMachTable";
+    context.issue(RULES.tableApi, `${binding.source} 默认导出插件，模板组件请使用具名导出 ${component}。`, element.loc.start.line);
   }
-  return null;
+  return importedTable(binding);
 }
 
 function componentOptions(entry) {
@@ -186,56 +209,70 @@ function defaultValue(node, source) {
   return node.type === "Identifier" ? declarations(source).find(item => item.id.name === node.name)?.init : node;
 }
 
-function optionsSource(node, entry, context) {
-  if (node.type !== "Identifier") return null;
-  const declaration = declarations(entry).find((candidate) => candidate.id.name === node.name);
-  if (declaration) return { node: declaration.init, entry };
-  const binding = importBinding(entry, node.name);
-  if (!binding) return null;
+function localValue(constants, name) {
+  if (!name) return null;
+  const declaration = constants.find((candidate) => candidate.id.name === name);
+  if (declaration) return declaration.init;
+  for (const { id, init } of constants) {
+    if (id.type !== "ObjectPattern" || init?.type !== "CallExpression") continue;
+    const field = id.properties.find(item => !item.computed && item.value?.name === name);
+    if (field) return { type: "MemberExpression", object: init, property: field.key };
+  }
+  return null;
+}
+
+function importedSource(binding, entry, context) {
   const file = projectModule(context.root, entry.file, binding.source);
   if (!file) return null;
   const source = context.read(file);
   context.track(source);
+  return source;
+}
+
+function optionsSource(node, entry, context) {
+  if (node.type !== "Identifier") return null;
+  const local = localValue(declarations(entry), node.name);
+  if (local) return { node: local, entry };
+  const binding = importBinding(entry, node.name);
+  const source = binding && importedSource(binding, entry, context);
+  if (!source) return null;
   const imported = exportedConst(source, binding.imported);
   return imported ? { node: imported, entry: source } : null;
 }
 
-function vueComputedDeclaration(declaration) {
-  if (declaration.type !== "VariableDeclaration") return false;
-  const computed = declaration.declarations.find(item => item.id.name === "computed");
-  const query = computed?.id.typeAnnotation?.typeAnnotation?.exprName;
-  return query?.type === "TSImportType" && query.argument?.value === "vue" && query.qualifier?.name === "computed";
-}
-
-function declaresComputedFromVue(program) {
-  return program.some(statement => statement.type === "TSModuleDeclaration" && statement.global
-    && statement.body.body.some(vueComputedDeclaration));
-}
-
-function isAutoImportedComputed(entry, context) {
+function isVueCall(node, api, entry, context) {
+  if (node.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
+  const { name } = node.callee;
+  const imported = importBinding(entry, name);
+  if (imported) return matchesTemplateBinding(api, imported);
+  if (name !== api || hasLocalBinding(entry, name)) return false;
   const file = projectModule(context.root, entry.file, "@/types/auto-imports.d.ts");
   if (!file) return false;
   const source = context.read(file);
-  if (!declaresComputedFromVue(staticProgramSources(source))) return false;
   context.track(source);
-  return true;
+  const binding = templateBindings(staticProgramSources(source), "global").get(api);
+  return matchesTemplateBinding(api, binding);
 }
 
 function computedReturn(node, entry, context) {
-  if (node.type !== "CallExpression" || node.callee.type !== "Identifier") return null;
-  const { name } = node.callee;
-  const binding = importBinding(entry, name);
-  const autoImported = name === "computed" && !hasLocalBinding(entry, name);
-  const vueComputed = binding ? binding.source === "vue" && binding.imported === "computed"
-    : autoImported && isAutoImportedComputed(entry, context);
-  if (!vueComputed || !["ArrowFunctionExpression", "FunctionExpression"].includes(node.arguments[0]?.type)) return null;
-  return trivialReturn(node.arguments[0]);
+  if (!isVueCall(node, "computed", entry, context)) return null;
+  const getter = node.arguments[0];
+  if (!["ArrowFunctionExpression", "FunctionExpression"].includes(getter?.type)) return null;
+  return getter.async || getter.generator || getter.params.length ? null : trivialReturn(getter);
+}
+
+function declares(id, name) {
+  if (id?.type === "ObjectPattern") return id.properties.some(item => declares(item.value || item.argument, name));
+  if (id?.type === "ArrayPattern") return id.elements.some(item => declares(item, name));
+  if (id?.type === "AssignmentPattern") return declares(id.left, name);
+  return id?.name === name;
 }
 
 function hasLocalBinding(entry, name) {
+  if (!name) return false;
   return staticProgramSources(entry).some(statement => {
     const declaration = statement.declaration || statement;
-    if (declaration.type === "VariableDeclaration") return declaration.declarations.some(item => item.id.name === name);
+    if (declaration.type === "VariableDeclaration") return declaration.declarations.some(item => declares(item.id, name));
     return declaration.id?.name === name;
   });
 }
@@ -248,13 +285,30 @@ function computedMember(node, entry, context) {
   return value ? { node: value, entry: binding.entry } : null;
 }
 
+// Local controllers pass config through. Query controllers merge runtime bindings.
+function localControllerConfig(node, entry) {
+  if (node.type !== "MemberExpression" || node.computed || node.property.name !== "bindings") return null;
+  const call = unwrapExpression(localValue(declarations(entry), node.object.name));
+  if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return null;
+  const binding = importBinding(entry, call.callee.name);
+  if (binding?.source !== MACH_PACKAGE + "/workflows" || binding.imported !== "useMachTableController") return null;
+  return staticControllerConfig(unwrapExpression(call.arguments[0]), entry);
+}
+
+function staticControllerConfig(options, entry) {
+  if (options?.type !== "ObjectExpression") return null;
+  if (options.properties.some(prop => !propertyName(prop) || propertyName(prop) === "query")) return null;
+  const config = options.properties.findLast(prop => propertyName(prop) === "config");
+  return config?.value ? { node: config.value, entry } : null;
+}
+
 function staticMember(node, entry, context, depth) {
   if (node.type !== "MemberExpression") return null;
   const { property } = node;
   const name = node.computed ? property.value : property.name;
   if (typeof name !== "string") return null;
   if (name === "value") {
-    const computed = computedMember(node.object, entry, context);
+    const computed = computedMember(node.object, entry, context) || localControllerConfig(node.object, entry);
     if (computed) return computed;
   }
   const object = objectFacts(node.object, entry, context, depth + 1);
@@ -262,11 +316,15 @@ function staticMember(node, entry, context, depth) {
   return found ? { node: found.node, entry: found.source } : null;
 }
 
-function resolveValue(property, context, depth = 0) {
+function resolveProperty(property, context, depth = 0) {
   const node = unwrapExpression(property?.node);
-  if (!node || depth >= 8) return node;
+  if (!node || depth >= 8) return property;
   const next = optionsSource(node, property.source, context) || staticMember(node, property.source, context, depth);
-  return next ? resolveValue({ node: next.node, source: next.entry }, context, depth + 1) : node;
+  return next ? resolveProperty({ node: next.node, source: next.entry }, context, depth + 1) : { node, source: property.source };
+}
+
+function resolveValue(property, context) {
+  return resolveProperty(property, context)?.node;
 }
 
 function tableOptionsCall(node, entry) {
@@ -277,14 +335,54 @@ function tableOptionsCall(node, entry) {
     || (binding.imported === "defineTableConfig" && isPackage(binding.source, ROBOT_COMPONENTS));
 }
 
+// Follow one project-owned composable with an unconditional return. Never run project code.
+function composableResult(node, entry, context) {
+  if (entry.localScope || node.type !== "CallExpression" || node.arguments.length) return null;
+  if (!node.callee.name) return null;
+  const binding = importBinding(entry, node.callee.name);
+  if (!binding || !/^use[A-Z]/u.test(binding.imported)) return null;
+  const source = importedSource(binding, entry, context);
+  if (!source) return null;
+  const statements = staticProgramSources(source);
+  const exported = statements.find(item => item.type === "ExportNamedDeclaration"
+    && item.declaration?.type === "FunctionDeclaration" && item.declaration.id.name === binding.imported);
+  const body = composableBody(exported);
+  if (!body) return null;
+  const scope = { ...source, localScope: true, programs: [{ body }] };
+  if (statements.some(item => shadowsModule(scope, item))) return null;
+  scope.programs.push(...source.programs);
+  return { node: body.at(-1).argument, entry: scope };
+}
+
+function shadowsModule(scope, statement) {
+  if (statement.type === "ImportDeclaration") return statement.specifiers.some(spec => hasLocalBinding(scope, spec.local.name));
+  const declaration = statement.declaration || statement;
+  if (declaration.type === "VariableDeclaration") return declaration.declarations.some(item => hasLocalBinding(scope, item.id.name));
+  return !!declaration.id?.name && hasLocalBinding(scope, declaration.id.name);
+}
+
+function composableBody(statement) {
+  const fn = statement?.declaration;
+  if (!fn || fn.async || fn.generator || fn.params.length) return null;
+  const { body } = fn.body;
+  if (body.at(-1)?.type !== "ReturnStatement") return null;
+  const allowed = ["VariableDeclaration", "FunctionDeclaration", "TSTypeAliasDeclaration", "TSInterfaceDeclaration"];
+  const simple = body.slice(0, -1).every(item => allowed.includes(item.type)
+    || item.type === "ExpressionStatement" && item.expression.type === "CallExpression" && item.expression.callee.type === "Identifier");
+  return simple ? body : null;
+}
+
+function objectSource(node, entry, context) {
+  if (tableOptionsCall(node, entry) || isVueCall(node, "proxyRefs", entry, context)) return { node: node.arguments[0], entry };
+  const computed = computedReturn(node, entry, context);
+  return computed ? { node: computed, entry } : composableResult(node, entry, context);
+}
+
 function objectFacts(expression, entry, context, depth = 0) {
   const node = unwrapExpression(expression);
   if (!node || depth > 8) return { properties: new Map(), unknown: true };
   if (node.type === "ObjectExpression") return literalFacts(node, entry, context, depth);
-  if (tableOptionsCall(node, entry)) return objectFacts(node.arguments[0], entry, context, depth + 1);
-  const computed = computedReturn(node, entry, context);
-  if (computed) return objectFacts(computed, entry, context, depth + 1);
-  const source = optionsSource(node, entry, context) || staticMember(node, entry, context, depth);
+  const source = optionsSource(node, entry, context) || staticMember(node, entry, context, depth) || objectSource(node, entry, context);
   return source ? objectFacts(source.node, source.entry, context, depth + 1) : { properties: new Map(), unknown: true };
 }
 
@@ -331,9 +429,15 @@ function collectTableEvent(prop, context, facts) {
     facts.unknown = true;
     return;
   }
-  if (!prop.text?.trim()) return;
+  const event = normalizeTag(prop.key);
+  if (!["paginationchange", "update:page", "update:pagesize"].includes(event) || !prop.text?.trim()) return;
   const node = parseExpression(context, prop.text);
-  if (!node || validListener(resolveValue({ node, source: facts.source }, context))) facts.events.add(normalizeTag(prop.key));
+  const listener = resolveValue({ node, source: facts.source }, context);
+  if (node && !validListener(listener)) return;
+  facts.events.add(event);
+  if (event === "paginationchange" && ["FunctionExpression", "ArrowFunctionExpression"].includes(listener?.type)) {
+    facts.hasPageHandler = true;
+  }
 }
 
 function applyBoundProp(prop, entry, context, facts) {
@@ -425,11 +529,23 @@ function nativeController(facts, pagination, context) {
   return pagination.unknown ? "unknown" : "missing";
 }
 
-function managedPagination(config, context) {
-  const binding = config.properties.get("pagination");
-  const literal = resolveValue(binding, context);
+function localBranches({ node, source }, context) {
+  return [node.consequent, node.alternate].every(branch => {
+    if (branch.type === "BooleanLiteral") return true;
+    if (branch.type !== "ObjectExpression") return false;
+    const options = objectFacts(branch, source, context);
+    return !options.unknown && remoteMode(options.properties.get("remote"), context) === "inactive";
+  });
+}
+
+function managedPagination(config, context, hasPageHandler) {
+  const binding = resolveProperty(config.properties.get("pagination"), context);
+  const literal = binding?.node;
   if (literal?.type === "BooleanLiteral") return { properties: new Map(), unknown: false, disabled: !literal.value };
-  const props = optionsProperty(binding, context);
+  if (literal?.type === "ConditionalExpression" && localBranches(binding, context)) return { properties: new Map(), unknown: false };
+  // Reactive flags can change after setup. A proven managed handler covers either mode.
+  const wired = hasPageHandler && literal && isVueCall(literal, "reactive", binding.source, context);
+  const props = wired ? objectFacts(literal.arguments[0], binding.source, context) : optionsProperty(binding, context);
   return { ...props, disabled: explicitBoolean(props.properties.get("enabled"), false, context) };
 }
 
@@ -438,7 +554,7 @@ function paginationMode(facts, context) {
   const native = properties.get("pagination");
   if (explicitBoolean(native, false, context)) return { remote: false, unresolved: false };
   const config = optionsProperty(properties.get("config"), context);
-  const managed = managedPagination(config, context);
+  const managed = managedPagination(config, context, !native && facts.hasPageHandler);
   if (!native && managed.disabled) return { remote: false, unresolved: false };
   const nativeRemote = native && properties.get("remote");
   const remote = remoteMode(nativeRemote || managed.properties.get("remote"), context);
@@ -457,11 +573,35 @@ function checkRemotePage(facts, element, context) {
   return controller === "unknown" || unresolved;
 }
 
-function activeSelection(node) {
-  const selection = unwrapExpression(node);
-  if (selection?.type === "BooleanLiteral") return selection.value;
-  if (selection?.type === "StringLiteral") return !["none", "false"].includes(selection.value);
-  return selection?.type === "ObjectExpression";
+function machSelection(facts, context, report) {
+  const selection = facts.properties.get("rowselection");
+  if (!selection) return "inactive";
+  const value = resolveValue(selection, context);
+  const type = value?.type;
+  if (type === "StringLiteral") {
+    if (value.value === "none") return "inactive";
+    if (["single", "multiple"].includes(value.value)) return "active";
+  } else if (!CONSTANT_TYPES.has(type) && !["ArrayExpression", "ObjectExpression"].includes(type)) {
+    return undefinedMachOption(value) ? "inactive" : "unknown";
+  }
+  report("MachTable 的 rowSelection 仅接受 none、single 或 multiple。请按实际选择模式传入字符串。");
+  return "inactive";
+}
+
+function checkMachPagination(facts, context, report) {
+  const { properties, events } = facts;
+  if (events.has("paginationchange") || properties.has("onpaginationchange")) {
+    report("MachTable 分页事件为 @pagination-changed，回调接收一个事件对象。请读取 event.page 和 event.pageSize，避免在 source 为 options 时重复请求。");
+  }
+  if (properties.has("config")) {
+    report("MachTable 通过独立属性或 v-bind 接收配置，请核对 :config 中的属性并按实际 API 绑定。");
+  }
+  const pagination = optionsProperty(properties.get("pagination"), context);
+  const mode = resolveValue(pagination.properties.get("mode"), context);
+  if (properties.has("remote") || pagination.properties.has("remote")
+    || mode?.type === "StringLiteral" && !["client", "server"].includes(mode.value)) {
+    report("MachTable 的 pagination.mode 为 client 或 server。远程分页请核对 page、pageSize 和 total，remote 不能启用服务端分页。");
+  }
 }
 
 function inheritedMachRowKey(facts, context) {
@@ -557,10 +697,14 @@ function isMachProvider(call, entry) {
 
 function checkMachRowKey(facts, element, context) {
   const { properties, unknown } = facts;
-  if (unknown || !activeSelection(resolveValue(properties.get("rowselection"), context))) return false;
+  const report = reason => context.issue(RULES.tableApi, reason, element.loc.start.line);
+  checkMachPagination(facts, context, report);
+  const selection = machSelection(facts, context, report);
+  if (unknown || selection === "inactive") return false;
   const key = resolveValue(properties.get("rowkey"), context);
   if (properties.has("rowkey") && !undefinedMachOption(key)) return false;
   const { state } = inheritedMachRowKey(facts, context);
+  if (selection === "unknown") return state !== "valid";
   if (state === "missing" || state === "invalid") {
     const reason = state === "missing" ? "MachTable 已启用行选择，请为表格或实际启用的 MachTable 配置绑定稳定的业务 rowKey。"
       : "MachTable 实际启用的配置包含无效 rowKey，请使用稳定的业务主键。";
@@ -569,10 +713,24 @@ function checkMachRowKey(facts, element, context) {
   return state === "unknown";
 }
 
+function checkTableFields(table, facts, report) {
+  if (facts.unknown) return;
+  if (table === "C_Table" && facts.properties.has("actions")) {
+    report("C_Table 的行操作使用 config.actions。顶层 :actions 不会创建操作列，请合并到原有 :config 并实测点击。");
+  }
+  const pairs = table === "MachTable" ? [["data", "rowData"], ["columns", "columnDefs"]] : [["rowData", "data"], ["columnDefs", "columns"]];
+  for (const [wrong, expected] of pairs) {
+    if (facts.properties.has(normalizeTag(wrong)) && !facts.properties.has(normalizeTag(expected))) {
+      report(`${table} 请用 ${expected} 绑定${expected === "data" || expected === "rowData" ? "行数据" : "列定义"}，并核对 ${wrong} 的数据结构。`);
+    }
+  }
+}
+
 function inspectTable(element, entry, context) {
-  const table = knownTable(element.tag, entry, context);
+  const table = knownTable(element, entry, context);
   if (!table) return;
   const facts = tableFacts(element, entry, context);
+  checkTableFields(table, facts, message => context.issue(RULES.tableApi, message, element.loc.start.line));
   context.summary.tables[table] = (context.summary.tables[table] || 0) + 1;
   const rowKey = resolveValue(facts.properties.get("rowkey"), context);
   if (invalidRowKey(rowKey) && (table !== "MachTable" || !undefinedMachOption(rowKey))) {
@@ -588,7 +746,7 @@ function inspectTable(element, entry, context) {
 
 function tableCoverageReason(table, dynamicBinding) {
   if (dynamicBinding) return "有运行时 v-bind 或事件绑定，可能改写表格配置";
-  return table === "MachTable" ? "实际 MachTable 预设及其行标识需要运行时确认" : "分页模式或控制方需要运行时确认";
+  return table === "MachTable" ? "实际 MachTable 选择模式、预设及其行标识需要运行时确认" : "分页模式或控制方需要运行时确认";
 }
 
 function isDensityProvider(root, entry) {

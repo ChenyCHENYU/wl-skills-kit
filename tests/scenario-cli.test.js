@@ -372,7 +372,7 @@ describe("wl-skills scenario CLI", () => {
     expect(doc.pattern).toBe("list");
     expect(doc.renderTrack).toBe("codegen");
     expect(doc.renderRevision).toBe(2);
-    expect(doc.generator).toEqual({ profile: "wl-jh", revision: 2 });
+    expect(doc.generator).toEqual({ profile: "wl-jh", revision: 3 });
     const rendered = runCli(tmpRoot, [
       "scenario", "render", "--input", "fromspec.scenario.json",
       "--output", "src/views/bench/fromspec", "--confirm",
@@ -425,6 +425,27 @@ describe("wl-skills scenario CLI", () => {
     fs.writeFileSync(path.join(tmpRoot, input), JSON.stringify(doc));
     const result = JSON.parse(runCli(tmpRoot, ["scenario", "validate", "--input", input, "--json"]));
     expect(result).toMatchObject({ ok: true, ready: false, gaps: [expect.stringContaining("启用")] });
+  });
+
+  it("缺少删除端点和日期终点时不写入，补齐后可生成和逐字复验", () => {
+    const doc = { ...fixtureDoc(), dir: "src/views/partial", generator: { profile: "wl-jh", revision: 3 },
+      serviceShort: undefined, resourceName: undefined, apiConfig: { list: "/sales/list" },
+      query: [{ name: "dates", label: "日期", type: "dateRange", startName: "from" }],
+      operations: [{ label: "删除", action: "del" }], formSections: [], toolbar: [] };
+    const input = ["--input", "partial.json", "--json"];
+    const save = () => fs.writeFileSync(path.join(tmpRoot, "partial.json"), JSON.stringify(doc));
+    save();
+    const result = JSON.parse(runCli(tmpRoot, ["scenario", "validate", ...input]));
+    expect(result.ready).toBe(false);
+    expect(result.gaps).toEqual(expect.arrayContaining([expect.stringContaining("apiConfig.remove"), expect.stringContaining("endName")]));
+    const render = ["scenario", "render", ...input, "--confirm"];
+    expect(runCliFail(tmpRoot, render)?.status).toBe(1);
+    expect(fs.existsSync(path.join(tmpRoot, doc.dir))).toBe(false);
+    doc.query[0].endName = "to";
+    doc.apiConfig.remove = "/sales/remove/{id}";
+    save();
+    expect(JSON.parse(runCli(tmpRoot, render)).ok).toBe(true);
+    expect(JSON.parse(runCli(tmpRoot, ["scenario", "verify", ...input, "--page", doc.dir])).ok).toBe(true);
   });
 
   it("主从表的未实现操作生成前可见，旧产物仍能按原生成器复验", () => {

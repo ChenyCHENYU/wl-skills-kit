@@ -1,5 +1,8 @@
 "use strict";
 
+const { emitBaseQuery, emitPager, listBindings, paginationImport } = require("./pagination.cjs");
+const masterDetail = require("./master-detail.cjs");
+
 /**
  * lib/scenario-compiler.js — wl-scenario 确定性代码编译器（双轨）
  *
@@ -129,12 +132,13 @@ function emitQueryItem(item, doc) {
     ].join("\n");
   }
   if (type === "select") {
+    const key = doc.generator?.revision >= 3 ? `[${qs(item.name + "Options")}]` : `.${item.name}Options`;
     return [
       "        {",
       `          name: ${qs(item.name)},`,
       `          label: ${qs(item.label)},`,
       ...labelFormat,
-      `          component: () => ({ tag: "jh-select", items: OPTS.${item.name}Options })`,
+      `          component: () => ({ tag: "jh-select", items: OPTS${key} })`,
       "        }",
     ].join("\n");
   }
@@ -180,6 +184,10 @@ function emitQueryDef(doc) {
 function emitOptBlock(doc) {
   const selects = (doc.query || []).filter((item) => (item.type || "input") === "select");
   if (selects.length === 0) return "";
+  if (doc.generator?.revision >= 3) {
+    const options = Object.fromEntries(selects.map(item => [item.name + "Options", item.options || []]));
+    return `const OPTS = ${JSON.stringify(options, null, 2)};`;
+  }
   const entries = selects.map((item) => {
     const opts = (item.options || [])
       .map((opt) => `    { label: ${qs(opt.label)}, value: ${qs(opt.value)} }`)
@@ -400,6 +408,7 @@ function emitClassBlock(doc) {
   );
   const members = [
     constructor,
+    doc.generator?.revision === 4 ? masterDetail.masterMethods() : "",
     emitQueryDef(doc),
     emitToolbarDef(doc),
     emitColumnsDef(doc),
@@ -465,11 +474,40 @@ function emitListMount(doc, tree = false) {
   ];
 }
 
+function emitListSearch(doc) {
+  if (doc.generator?.revision !== 3) return [];
+  const master = doc.pattern === "master-detail";
+  return [
+    "const select = async () => {",
+    ...(master ? ["  clearDetail();"] : []),
+    "  try {",
+    "    if (await selectRows() !== null) return;",
+    "  } catch {",
+    "    // 请求层已显示错误。",
+    "  }",
+    "  tableRef.value?.closeLoading?.();",
+    "};",
+    "const search = () => {",
+    "  page.value.current = 1;",
+    "  return select();",
+    "};",
+    ...treeMount(doc),
+  ];
+}
+
+function treeMount(doc) {
+  return doc.pattern === "tree-list"
+    ? ["const { treeData, loadTree, handleNodeClick } = usePageTree(queryParam, search);",
+      "onMounted(() => {", "  void loadTree().catch(() => undefined);", "  return select();", "});"]
+    : ["onMounted(() => select());"];
+}
+
 function templateText(value, ctx) {
   return ctx.nativeRequestMethod ? String(value).replace(/[&<>{}]/g, ch => `&#${ch.charCodeAt(0)};`) : value;
 }
 
 function emitIndexVue(doc, ctx) {
+  const { latest, selectBinding } = listBindings(doc);
   const form = hasForm(doc);
   const listTitle = doc.listTitle || doc.page;
   const toolbarExt = markerBlock(
@@ -482,14 +520,7 @@ function emitIndexVue(doc, ctx) {
   const lines = [];
   lines.push("<template>");
   lines.push('  <div class="app-container app-page-container">');
-  lines.push("    <BaseQuery");
-  lines.push("      :form=\"queryParam\"");
-  lines.push("      :items=\"queryItems\"");
-  lines.push(`      :columns="${doc.queryColumns || 4}"`);
-  lines.push("      :auto-select=\"false\"");
-  lines.push("      @select=\"search\"");
-  lines.push("      @reset=\"search\"");
-  lines.push("    />");
+  lines.push(...emitBaseQuery(doc, "    "));
   lines.push("    <!-- 固定结构：工具栏在列表标题上方，二者均独占一行 -->");
   lines.push('    <BaseToolbar size="small" :items="toolbars" />');
   lines.push(`    <div class="list-title">${templateText(listTitle, ctx)}</div>`);
@@ -503,14 +534,7 @@ function emitIndexVue(doc, ctx) {
   lines.push("      showToolbar");
   lines.push("    />");
   lines.push("    <div class=\"list-page__pager\">");
-  lines.push("      <jh-pagination");
-  lines.push("        v-show=\"page.total && page.total > 0\"");
-  lines.push("        :total=\"page.total || 0\"");
-  lines.push("        v-model:currentPage=\"page.current\"");
-  lines.push("        v-model:pageSize=\"page.size\"");
-  lines.push("        @current-change=\"select\"");
-  lines.push("        @size-change=\"changePageSize\"");
-  lines.push("      />");
+  lines.push(...emitPager(doc, "      "));
   lines.push("    </div>");
   lines.push("  </div>");
   if (form) {
@@ -519,6 +543,7 @@ function emitIndexVue(doc, ctx) {
   lines.push("</template>");
   lines.push("");
   lines.push('<script setup lang="ts">');
+  paginationImport(lines, doc);
   if (form) {
     lines.push('import c_formModal from "@/components/local/c_formModal/index.vue";');
     lines.push("");
@@ -540,22 +565,25 @@ function emitIndexVue(doc, ctx) {
   lines.push("  queryItems,");
   lines.push("  columns,");
   lines.push("  toolbars,");
-  lines.push("  select,");
+  lines.push(selectBinding);
   lines.push("} = Page;");
   lines.push("");
   lines.push(
     "// 标准生命周期：首次进入查询；仅点击搜索/重置查询；搜索、重置、页大小变化和保存后回第一页。",
   );
-  lines.push("const search = () => {");
-  lines.push("  page.value.current = 1;");
-  lines.push("  return select();");
-  lines.push("};");
-  lines.push("const changePageSize = () => {");
-  lines.push("  page.value.current = 1;");
-  lines.push("  return select();");
-  lines.push("};");
-  lines.push("");
-  lines.push(...emitListMount(doc));
+  if (latest) lines.push(...emitListSearch(doc));
+  else {
+    lines.push("const search = () => {");
+    lines.push("  page.value.current = 1;");
+    lines.push("  return select();");
+    lines.push("};");
+    lines.push("const changePageSize = () => {");
+    lines.push("  page.value.current = 1;");
+    lines.push("  return select();");
+    lines.push("};");
+    lines.push("");
+    lines.push(...emitListMount(doc));
+  }
   lines.push("</script>");
   lines.push("");
   lines.push('<style scoped lang="scss">');
@@ -667,11 +695,12 @@ function buildMasterApiConfig(doc, ctx) {
   return api;
 }
 
-function emitMasterImports(ctx) {
+function emitMasterImports(ctx, doc) {
+  const action = doc.generator?.revision === 4 ? masterDetail.detailLink(doc).method : "get";
   return emitImports(false, ctx)
     .replace(
       'import { deleteAction } from "@jhlc/common-core/src/api/action";',
-      'import { deleteAction, getAction } from "@jhlc/common-core/src/api/action";',
+      `import { deleteAction, ${action}Action } from "@jhlc/common-core/src/api/action";`,
     );
 }
 
@@ -694,8 +723,9 @@ function emitBottomColumns(sub) {
   return blocks.join(",\n");
 }
 
-function emitSubTableMarker(sub) {
-  const meta = JSON.stringify({ name: sub.name, label: sub.label, resource: sub.resource });
+function emitSubTableMarker(sub, revision) {
+  const link = revision === 4 ? { linkage: sub.linkage } : {};
+  const meta = JSON.stringify({ name: sub.name, label: sub.label, resource: sub.resource, ...link });
   return `/** @wl-scenario-subtable:${meta} */`;
 }
 
@@ -703,7 +733,7 @@ function emitBottomSection(doc) {
   const sub = subTableOf(doc);
   if (!sub) return "";
   return [
-    emitSubTableMarker(sub),
+    emitSubTableMarker(sub, doc.generator?.revision),
     "// 从表 Hook",
     "export function createBottomPage() {",
     "  let Page = new (class extends AbstractPageQueryHook {",
@@ -728,6 +758,8 @@ function emitBottomSection(doc) {
 }
 
 function emitRowDblclick(doc) {
+  if (doc.generator?.revision === 4) return masterDetail.detailLoader(doc);
+  if (doc.generator?.revision === 3) return emitDetailLoader();
   return [
     "// 双击主表行 → 加载从表数据",
     "export function handleRowDblclick(",
@@ -750,9 +782,44 @@ function emitRowDblclick(doc) {
   ].join("\n");
 }
 
+function emitDetailLoader() {
+  return [
+    "export function createDetailLoader(bottom: any) {",
+    "  let latest = 0;",
+    "  function clearDetail() {",
+    "    latest += 1;",
+    "    bottom.list.value = [];",
+    "    delete bottom.queryParam.value.mainId;",
+    "    bottom.tableRef.value?.clearSelection?.();",
+    "    bottom.tableRef.value?.closeLoading?.();",
+    "  }",
+    "",
+    "  async function handleRowDblclick(row: any) {",
+    "    clearDetail();",
+    "    if (row?.id == null || row.id === '') return;",
+    "    const request = latest;",
+    "    bottom.queryParam.value.mainId = row.id;",
+    "    bottom.tableRef.value?.loading?.();",
+    "    try {",
+    "      const res = await getAction(API_CONFIG.bottomList, { ...bottom.queryParam.value });",
+    "      if (request !== latest) return;",
+    "      const rows = res?.data?.records ?? res?.data;",
+    "      if (Array.isArray(rows)) bottom.list.value = rows;",
+    '      else ElMessage.error("明细结果格式异常，请核对接口返回。");',
+    "    } catch {",
+    "      // 请求层已显示错误，当前明细保持为空。",
+    "    } finally {",
+    "      if (request === latest) bottom.tableRef.value?.closeLoading?.();",
+    "    }",
+    "  }",
+    "  return { clearDetail, handleRowDblclick };",
+    "}",
+  ].join("\n");
+}
+
 function emitMasterDetailDataTs(doc, ctx) {
   const sections = [
-    emitMasterImports(ctx),
+    emitMasterImports(ctx, doc),
     markerBlock("", "// ", "", "customImports", extensionCode(doc, "customImports")),
     `export const TABLE_CID = ${qs(ctx.tableCid)};`,
     'export const BOTTOM_TABLE_CID = `${TABLE_CID}-sub1`;',
@@ -765,20 +832,29 @@ function emitMasterDetailDataTs(doc, ctx) {
   return sections.join("\n\n") + "\n";
 }
 
+function masterViewSetup(doc, latest) {
+  if (doc.generator?.revision === 4) return [
+    "const { loadDetail } = Page.detail;",
+    "const search = () => {",
+    "  page.value.current = 1;",
+    "  return select();",
+    "};",
+    "onMounted(() => select());",
+  ];
+  if (!latest) return emitListMount(doc);
+  return ["const { clearDetail, handleRowDblclick } = createDetailLoader(BottomPage);", ...emitListSearch(doc)];
+}
+
 function emitMasterDetailIndexVue(doc, ctx) {
+  const { latest, selectBinding } = listBindings(doc);
+  const linked = doc.generator?.revision === 4;
   const listTitle = doc.listTitle || doc.page;
   const lines = [];
   lines.push("<template>");
   lines.push('  <div class="app-container app-page-container">');
   lines.push('    <jh-drag-row :top-height="350">');
   lines.push("      <template #top>");
-  lines.push("        <BaseQuery");
-  lines.push("          :form=\"queryParam\"");
-  lines.push("          :items=\"queryItems\"");
-  lines.push(`          :columns="${doc.queryColumns || 4}"`);
-  lines.push("          @select=\"select\"");
-  lines.push("          @reset=\"select\"");
-  lines.push("        />");
+  lines.push(...emitBaseQuery(doc, "        "));
   lines.push('        <BaseToolbar size="small" :items="toolbars" />');
   lines.push(`        <div class="list-title">${templateText(listTitle, ctx)}</div>`);
   lines.push("        <BaseTable");
@@ -788,19 +864,12 @@ function emitMasterDetailIndexVue(doc, ctx) {
   lines.push("          :data=\"list\"");
   lines.push("          :columns=\"columns\"");
   lines.push("          showToolbar");
-  lines.push("          @row-dblclick=\"");
-  lines.push("            (row) => handleRowDblclick(row, bottomSelect, BottomPage)");
-  lines.push("          \"");
+  if (linked) lines.push(`          @row-${masterDetail.detailLink(doc).trigger}="loadDetail"`);
+  else if (latest) lines.push('          @row-dblclick="handleRowDblclick"');
+  else lines.push('          @row-dblclick="', '            (row) => handleRowDblclick(row, bottomSelect, BottomPage)', '          "');
   lines.push("        />");
   lines.push("        <div class=\"list-page__pager\">");
-  lines.push("          <jh-pagination");
-  lines.push("            v-show=\"page.total && page.total > 0\"");
-  lines.push("            :total=\"page.total || 0\"");
-  lines.push("            v-model:currentPage=\"page.current\"");
-  lines.push("            v-model:pageSize=\"page.size\"");
-  lines.push("            @current-change=\"select\"");
-  lines.push("            @size-change=\"select\"");
-  lines.push("          />");
+  lines.push(...emitPager(doc, "          "));
   lines.push("        </div>");
   lines.push("      </template>");
   lines.push("      <template #bottom>");
@@ -819,10 +888,13 @@ function emitMasterDetailIndexVue(doc, ctx) {
   lines.push("</template>");
   lines.push("");
   lines.push('<script setup lang="ts">');
+  paginationImport(lines, doc);
   lines.push("import {");
   lines.push("  createPage,");
-  lines.push("  createBottomPage,");
-  lines.push("  handleRowDblclick,");
+  if (!linked) {
+    lines.push("  createBottomPage,");
+    lines.push(latest ? "  createDetailLoader," : "  handleRowDblclick,");
+  }
   lines.push("  TABLE_CID,");
   lines.push("  BOTTOM_TABLE_CID,");
   lines.push('} from "./data";');
@@ -836,19 +908,19 @@ function emitMasterDetailIndexVue(doc, ctx) {
   lines.push("  queryItems,");
   lines.push("  columns,");
   lines.push("  toolbars,");
-  lines.push("  select,");
+  lines.push(selectBinding);
   lines.push("} = Page;");
   lines.push("");
-  lines.push("const BottomPage = createBottomPage();");
+  lines.push(linked ? "const BottomPage = Page.bottom;" : "const BottomPage = createBottomPage();");
   lines.push("const {");
   lines.push("  tableRef: bottomTableRef,");
   lines.push("  list: bottomList,");
   lines.push("  columns: bottomColumns,");
-  lines.push("  select: bottomSelect,");
+  if (!latest) lines.push("  select: bottomSelect,");
   lines.push("  toolbars: bottomToolbars,");
   lines.push("} = BottomPage;");
   lines.push("");
-  lines.push(...emitListMount(doc));
+  lines.push(...masterViewSetup(doc, latest));
   lines.push("</script>");
   lines.push("");
   lines.push('<style scoped lang="scss">');
@@ -873,6 +945,7 @@ function emitterHelpers(ctx) {
     emitApiBlock,
     emitOptBlock,
     emitListMount,
+    emitListSearch,
     emitClassBlock,
     emitModalConfig,
     emitListCore: (doc) => ({ classBlock: emitClassBlock(doc) }),
@@ -973,6 +1046,9 @@ function verificationErrors(doc, compiled) {
 }
 
 module.exports = {
+  projectRequirements: doc => doc.generator?.revision === 5
+    ? require("./form-contract.cjs").formRequirements(doc)
+    : require("./pagination.cjs").projectRequirements(doc),
   generationGaps: require("./generation-readiness.cjs").generationGaps,
   compileScenario,
   validateScenario,

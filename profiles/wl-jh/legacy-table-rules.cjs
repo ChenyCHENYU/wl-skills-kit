@@ -45,10 +45,10 @@ function isListTypePage(template) {
  * DETAIL_TABS/FORM_ROUTE/CHANGE_HISTORY 页面虽然可能含 BaseTable 子表，
  * 但不满足以上全部条件，因此不会被判为"纯列表型"。
  */
-function isLikelyListPage(template) {
+function isLikelyListPage(template, pagination) {
   const t = template || "";
   const hasBaseTable = /<BaseTable[\s>]/.test(t);
-  const hasPagination = /jh-pagination/.test(t);
+  const hasPagination = /jh-pagination/.test(t) || (pagination === "el-pagination" && /<el-pagination[\s>]/.test(t));
   const hasForm = /<el-form[\s>]/.test(t);
   const hasTabs = /<el-tabs[\s>]/.test(t);
   // 纯列表 = 有表格 + 有分页 + 无表单 + 无 Tab
@@ -93,6 +93,7 @@ function createTableRules({ hasIgnoreMarker, pushIssue }) {
     const ignored = hasIgnoreMarker(context.fullSource, "K10") || context.exempt.isExempt(context.page.dir, "K10");
     if (ignored) return;
     for (const { tag, replace } of FORBIDDEN_NATIVE_COMPONENTS) {
+      if (tag === context.exempt.pagination) continue;
       if (new RegExp(`<${tag}[\\s>]`).test(context.template)) {
         pushIssue(context, "warn", "K10", `建议优先使用 ${replace}；现有 <${tag}> 保留有效事件、校验及样式时可继续使用（规范 13）`);
       }

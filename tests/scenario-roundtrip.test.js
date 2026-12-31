@@ -310,8 +310,9 @@ function legacyHookFixture() {
 describe("场景渲染版本与真实挂载边界", () => {
   it("版本 1 为发布版 2.33.4 的完整产物字节，版本 2 不允许旧产物通过 W1", () => {
     const doc = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../files/.wl-skills/templates/scenarios/universal/list.scenario.json"), "utf8"));
-    expect(doc.renderRevision).toBe(2);
-    const { renderRevision, ...legacy } = doc;
+    const { renderRevision, generator, ...legacy } = doc;
+    expect(renderRevision).toBe(2);
+    expect(generator).toEqual({ profile: "wl-jh", revision: 3 });
     const oldFiles = compileScenario(legacy).files;
     // 对照 2.33.4 安装包同一场景中的四个生成文件。
     expect(Object.fromEntries(Object.entries(oldFiles).map(([name, data]) => [name, createHash("sha256").update(data).digest("hex")]))).toEqual({
@@ -322,8 +323,10 @@ describe("场景渲染版本与真实挂载边界", () => {
     });
     expect(compileScenario({ ...legacy, renderRevision: 1 }).files).toEqual(oldFiles);
     expect(verifyScenarioRender(legacy, { readFile: (name) => oldFiles[name] }).ok).toBe(true);
-    const revisedFiles = compileScenario({ ...legacy, renderRevision }).files;
-    expect(verifyScenarioRender(doc, { readFile: (name) => revisedFiles[name] }).ok).toBe(true);
+    const revised = { ...legacy, renderRevision };
+    const revisedFiles = compileScenario(revised).files;
+    expect(verifyScenarioRender(revised, { readFile: (name) => revisedFiles[name] }).ok).toBe(true);
+    expect(verifyScenarioRender(revised, { readFile: (name) => oldFiles[name] }).ok).toBe(false);
     expect(verifyScenarioRender(doc, { readFile: (name) => oldFiles[name] }).issues).toContainEqual({ file: "index.vue", kind: "drift" });
   });
 
@@ -762,37 +765,6 @@ describe("codegen 轨：tree-list / record-form / form-route / change-history（
     await expect(mount()).resolves.toBeUndefined();
     expect(treeAttempts).toBe(1);
     expect(state).toMatchObject({ reads: 1, closes: 1, loading: false });
-  });
-
-  it("tree-list 的 select 查询项引用实际声明的选项，且完整产物可解析和往返", () => {
-    const doc = treeListDoc();
-    const options = [{ label: "原料", value: "raw" }, { label: "成品", value: "finished" }];
-    doc.query.push({ name: "category", label: "物料类别", type: "select", options });
-    const compiled = expectRoundtripFixedPoint(doc, "tree-list");
-    const ast = parse(compiled.files["data.ts"], { sourceType: "module", plugins: ["typescript"] });
-    const declaration = ast.program.body
-      .filter((node) => node.type === "VariableDeclaration")
-      .flatMap((node) => node.declarations)
-      .find((node) => node.id.name === "OPTS");
-    expect(declaration?.init?.type).toBe("ObjectExpression");
-    const declared = new Map(declaration.init.properties.map((node) => [node.key.name, node.value]));
-    const references = [];
-    function visit(node) {
-      if (!node || typeof node !== "object") return;
-      if (node.type === "MemberExpression" && node.object.type === "Identifier" && node.object.name === "OPTS") {
-        references.push(node.property.name);
-      }
-      for (const child of Object.values(node)) {
-        if (Array.isArray(child)) child.forEach(visit);
-        else if (child?.type) visit(child);
-      }
-    }
-    visit(ast.program);
-    expect(references).toEqual(["categoryOptions"]);
-    expect(references.every((name) => declared.has(name))).toBe(true);
-    expect(declared.get("categoryOptions").elements.map((node) =>
-      Object.fromEntries(node.properties.map((property) => [property.key.name, property.value.value]))
-    )).toEqual(options);
   });
 
   it("tree-list 的 select 查询项引用实际声明的选项，且完整产物可解析和往返", () => {

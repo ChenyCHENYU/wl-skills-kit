@@ -112,7 +112,9 @@ function fixtureSeeds(project, row) {
   const type = row.fixture.kind;
   fixtureWrite(project, "package.json", JSON.stringify({
     name: "wl-host-eval-fixture", version: "0.0.0", private: true,
-    wlSkills: { schemaVersion: 1, integration: "compact", hosts: ["codex"], mcp: true },
+    wlSkills: { schemaVersion: 1, integration: "compact", hosts: ["codex"], mcp: true,
+      // Only the dedicated synthetic menu service models a WL/JH project.
+      ...(row.fixture.service === "kit-menu" ? { kit: { profile: "wl-jh" } } : {}) },
   }));
   if (type === "pc") fixtureWrite(project, "src/views/demo/index.vue", "<template><div>Fixture</div></template>\n");
   if (type === "backend") fixtureWrite(project, "pom.xml", "<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>fixture</artifactId><version>1.0</version></project>\n");
@@ -131,6 +133,10 @@ function childEnvironment(extra = {}) {
 function shortRun(guard, command, args, cwd, stage, env = childEnvironment()) {
   const guarded = guard.guardRun(command, args, { cwd, env });
   const child = spawnSync(guarded.command, guarded.args, { ...guarded.options, encoding: "utf8", timeout: 40000, maxBuffer: MAX_OUTPUT });
+  if (stage === "init-kit" && child.status === 1 && !child.error &&
+      [child.stdout, child.stderr].some(text => text?.includes("目标为移动端/UniApp/小程序项目"))) {
+    throw new StageError("kit-mobile-excluded");
+  }
   if (child.status !== 0 || child.error) throw new StageError(stage, processFailure(child));
   return child.stdout;
 }
@@ -170,9 +176,23 @@ function initializePackage(guard, project, key, version, fixture) {
     if (!/^[a-f0-9]{64}$/u.test(preview.planHash)) throw new StageError("init-bd-missing-plan");
     args.push("--confirm", "--plan-hash", preview.planHash);
   }
-  shortRun(guard, process.execPath, args, project, "init-" + key,
-    childEnvironment({ npm_config_cache: path.join(fixture.root, "cache") }));
+  try {
+    shortRun(guard, process.execPath, args, project, "init-" + key,
+      childEnvironment({ npm_config_cache: path.join(fixture.root, "cache") }));
+  } catch (error) {
+    if (!mobileExclusion(error, fixture.kind, key, project)) throw error;
+    return "excluded-mobile";
+  }
   return mode;
+}
+
+function mobileExclusion(error, kind, key, project) {
+  if (error.stage !== "kit-mobile-excluded" || kind !== "mobile" || key !== "kit") return false;
+  const files = ["AGENTS.md", ".agents", ".codex", ".wl-skills"];
+  if (files.some(file => fs.existsSync(path.join(project, file)))) throw new StageError("excluded-kit-wrote-entry");
+  return require("../support/project-scope.cjs").resolveScope({
+    projectRoot: project, packageName: PKG(key),
+  }).scope.reason === "mobile-project-excluded";
 }
 
 function initializer(guard, bin, project, key, variant) {
@@ -320,7 +340,12 @@ function capture({ guard, command, args, project, env, timeoutMs, input }) {
 }
 
 async function codexDiscovery({ guard, command, args, project, env, pins, argumentForm, probeTool }) {
-  const child = managedChild(guard, command, ["--no-daemon", "app-server", "--listen", "stdio://", ...args], project, env);
+  // Client discovery does not need account data, remote providers or ambient
+  // services. Keep authentication in the independent inference process.
+  const home = guard.fixture("discovery-home");
+  const isolated = { ...env, CODEX_HOME: home, HOME: home, OPENAI_BASE_URL: "http://127.0.0.1:1/v1" };
+  delete isolated.OPENAI_API_KEY;
+  const child = managedChild(guard, command, ["app-server", "--listen", "stdio://", ...args], project, args.includes("--profile") ? env : isolated);
   const lines = readline.createInterface({ input: child.stdout });
   let pending, seq = 0, stopped = false, bytes = 0;
   const fail = reason => { stopped = true; pending?.reject(new StageError(reason)); processTree(child); };
@@ -332,7 +357,7 @@ async function codexDiscovery({ guard, command, args, project, env, pins, argume
   const send = value => child.stdin.write(JSON.stringify(value) + "\n");
   const request = (method, params) => new Promise((resolve, reject) => {
     if (stopped) { reject(new StageError("discovery-closed")); return; }
-    pending = { resolve, reject, id: ++seq };
+    pending = { resolve, reject, method, id: ++seq };
     send({ method, params, id: seq });
   });
   lines.on("line", line => {
@@ -344,14 +369,17 @@ async function codexDiscovery({ guard, command, args, project, env, pins, argume
       pending = null;
     } catch { fail("discovery-invalid-output"); }
   });
-  const timer = setTimeout(() => fail("discovery-timeout"), argumentForm ? 25000 : 15000);
+  const timer = setTimeout(() => fail("discovery-timeout-" + (pending?.method ?? "startup").replace("/", "-")), argumentForm ? 25000 : 15000);
   try {
     const init = await request("initialize", { clientInfo: { name: "wl-eval", version: "1" }, capabilities: { experimentalApi: true } });
     send({ method: "initialized", params: {} });
     const reply = await request("skills/list", { cwds: [project], forceReload: true });
     const discovery = discoveryResult(init, reply, project, pins);
     if (argumentForm) discovery.nativeProbe = await probeKitQuery(request, project, argumentForm, probeTool);
-    else discovery.mcp = await observeMcp(request, expectedMcpNames(pins));
+    else {
+      const names = expectedMcpNames(pins);
+      discovery.mcp = await observeMcp(request, names, names.length ? await startProbeThread(request, project) : undefined);
+    }
     return discovery;
   } finally {
     clearTimeout(timer);
@@ -470,7 +498,7 @@ async function runTrial(row, flags, pins) {
   let service;
   try {
     fixtureSeeds(project, row);
-    const installation = installPackages(guard, project, pins, { root: guard.root, cache: flags["npm-cache"], variant: flags.variant });
+    const installation = installPackages(guard, project, pins, { root: guard.root, cache: flags["npm-cache"], variant: flags.variant, kind: row.fixture.kind });
     if (row.fixture.service === "kit-menu") service = await require("./host-skill-eval-menu.cjs").startKitMenuFixture(project);
     return await evaluateFixture({ row, flags, pins, guard, project, runId, host, service, installation });
   } catch (error) {
@@ -486,9 +514,11 @@ async function evaluateFixture({ row, flags, pins, guard, project, runId, host, 
   const env = evaluationEnvironment(runId, flags.action);
   const lock = safePath(project, "package-lock.json");
   const dependencyLockSha256 = fs.existsSync(lock) ? hash(fs.readFileSync(lock)) : null;
-  const args = fixtureCodexArguments({ guard, project, runId, pins, flags, installation, row, service });
+  // Keep installed packages in the journal check even when init correctly excluded a host entry.
+  const active = Object.fromEntries(Object.entries(pins).filter(([key]) => installation[key] !== "excluded-mobile"));
+  const args = fixtureCodexArguments({ guard, project, runId, pins: active, flags, installation, row, service });
   if (flags.probeTool === "upsert") prepareMenuTask({ guard, project, runId, row, pins });
-  const discovery = await codexDiscovery({ guard, command, args, project, env, pins, argumentForm: flags.argumentForm, probeTool: flags.probeTool });
+  const discovery = await codexDiscovery({ guard, command, args, project, env, pins: active, argumentForm: flags.argumentForm, probeTool: flags.probeTool });
   if (discovery.version) host.version = discovery.version;
   if (flags.action === "probe") {
     return evaluateProbe({ project, pins, runId, service, discovery, host, installation, dependencyLockSha256 });
@@ -589,4 +619,4 @@ async function collectTrials(row, flags) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { main, options, packagePins, codexArguments, kitInstallArgs, allowedMcp, probeKitQuery };
+module.exports = { main, options, packagePins, codexArguments, kitInstallArgs, allowedMcp, probeKitQuery, mobileExclusion };

@@ -9,7 +9,7 @@ function checkDuplicates(node, label) {
     const names = new Set();
     for (const property of node.children || []) {
       const name = property.children[0].value;
-      if (names.has(name)) throw new Error(`${label}: duplicate JSON key ${name}`);
+      if (names.has(name)) throw new Error(`${label}: duplicate JSON key at offset ${property.offset}`);
       names.add(name);
     }
   }

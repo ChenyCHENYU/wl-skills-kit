@@ -21,7 +21,6 @@ const { TOOLS, HANDLERS } = require("./registry");
 const { validateSchema } = require("./schema-validator");
 const { validateRequest } = require("../lib/json-rpc-request.cjs");
 const observation = require("../lib/task-observability.cjs");
-const { compactTaskStatus } = require("../lib/task-status-view.cjs");
 const { projectToolContext, effectiveProjectKitProfile, projectMcpTools, profileInfo, profileBindingGuidance, profileCoverageNotice } = require("../lib/project/profile-catalog.cjs");
 
 const PKG = require("../package.json");
@@ -92,18 +91,23 @@ async function dispatchTool(id, toolName, toolArgs) {
   if (context.outside || !context.tools.includes(toolName)) return profileToolError(id, toolName, context);
 
   const configResult = resolveToolConfig(desc);
-  if (configResult.error) {
-    sendResult(id, { ...configResult.error, content: [{ type: "text", text:
-      observation.formatExecutionReceipt({}, { tool: desc.name, mcpOutcome: "blocked" })
-      + "\n\n" + configResult.error.content[0].text,
-    }] });
-    return;
-  }
-
+  if (configResult.error) return sendBlocked(id, desc, toolArgs, "configuration", configResult.error.content[0].text);
   const { config } = configResult;
   const invoke = () => observation.withMcpInvocation(desc.name, () => executeTool(id, desc, toolArgs, config));
   if (WRITE_TOOLS.has(toolName)) return executeLockedTool(id, desc.name, config, invoke);
   await invoke();
+}
+
+function sendBlocked(id, desc, args, reason, message, code) {
+  let evidence;
+  try {
+    evidence = observation.withMcpInvocation(desc.name, () => require("../lib/task-integration").recordMcpRejection(desc, args, reason));
+  } catch { message += "\n未能保存调用回执，请检查本地任务目录。"; }
+  const text = observation.formatExecutionReceipt(evidence || {}, { tool: desc.name, mcpOutcome: "blocked" })
+    + (evidence ? `\nrunId=${evidence.runId}，请求未发送，阻止原因已记录。` : "");
+  return sendResult(id, { content: [{ type: "text", text: `${text}\n\n${message}` }], isError: true,
+    ...(code === "stale-plan" ? { structuredContent: { ok: false, mode: "apply", state: code } } : {}),
+    ...(evidence ? { _meta: { wlExecution: evidence } } : {}) });
 }
 
 async function executeLockedTool(id, tool, config, invoke) {
@@ -124,9 +128,9 @@ async function executeLockedTool(id, tool, config, invoke) {
   }
 }
 
-function beginToolExecution(desc, args, beginMcpTool) {
+function beginToolExecution(desc, args, beginMcpTool, config) {
   if (desc.name === "wls_validate_page" && args.resultCursor !== undefined) return null;
-  return beginMcpTool(desc, args);
+  return beginMcpTool(desc, args, { config, mcp: true });
 }
 
 async function executeTool(id, desc, toolArgs, config) {
@@ -134,9 +138,9 @@ async function executeTool(id, desc, toolArgs, config) {
   const state = { execution: null, finishAttempted: false };
   const finish = (result) => { state.finishAttempted = true; return finishMcpTool(state.execution, desc, result); };
   try {
-    const execution = state.execution = beginToolExecution(desc, toolArgs, beginMcpTool);
+    const execution = state.execution = beginToolExecution(desc, toolArgs, beginMcpTool, config);
     const handlerResult = await desc.handle(execution ? { ...toolArgs, runId: execution.metadata.runId } : toolArgs, config);
-    const normalized = normalizeHandlerResult(desc, handlerResult, toolArgs);
+    const normalized = typeof handlerResult === "string" ? { text: handlerResult } : handlerResult;
     const outputError = toolOutputError(desc, normalized);
     if (outputError) {
       const evidence = finish({ isError: true });
@@ -146,24 +150,9 @@ async function executeTool(id, desc, toolArgs, config) {
       ? { structuredContent: normalized.validationResult, isError: !normalized.validationResult.ok } : normalized);
     sendResult(id, toolResponse(desc, execution, evidence, normalized, desc.name === "wls_validate_page" && toolArgs.resultCursor !== undefined));
   } catch (e) {
+    if (!state.execution && (desc.needsBackendConfig || e.code === "stale-plan")) return sendBlocked(id, desc, toolArgs, "admission", e.message, e.code);
     sendResult(id, failedToolResponse(desc, state, finish, e));
   }
-}
-
-function normalizeHandlerResult(desc, handlerResult, args) {
-  const normalized = typeof handlerResult === "string" ? { text: handlerResult } : handlerResult;
-  // Preserve legacy JSON text, and also expose a native structured payload.
-  if (desc.observabilityAction && !normalized.structuredContent) {
-    try { normalized.structuredContent = JSON.parse(normalized.text); } catch { /* Preserve the original response. */ }
-  }
-  return desc.name === "wls_status" ? taskStatusAnswer(normalized, args.detail) : normalized;
-}
-
-function taskStatusAnswer(normalized, detail) {
-  const status = normalized.structuredContent;
-  if (!status || detail === "full") return normalized;
-  if (detail !== "summary" && status.kitProfile?.id !== "robot-admin") return normalized;
-  return { ...normalized, text: "", structuredContent: compactTaskStatus(status) };
 }
 
 function toolOutputError(desc, normalized) {
@@ -196,17 +185,34 @@ function failedToolResponse(desc, state, finish, error) {
   };
 }
 
+function taskMismatch(record, current) {
+  if (current.notice?.backendProgress?.state === "mismatch") return "";
+  return record?.backend?.taskMatch === false ? `\n${record.backend.reason}` : "";
+}
+
+function previewText(execution, text) {
+  const body = String(text || "");
+  if (execution?.backendRequest?.goal !== "preview") return body;
+  return body.split("\n").filter(line => !/confirm(?:FullReplace|Apply)\s*:\s*true/.test(line)).join("\n");
+}
+
 function receiptContent(desc, execution, record, text, mcpOutcome) {
   let current = record || {};
   let unavailable = "";
   if (execution && record) {
-    try { current = observation.readStatus({ ...execution.options, runId: record.runId }); }
+    try {
+      current = observation.readStatus({ ...execution.options, runId: record.runId });
+      if (execution.backendRequest && current.decision) {
+        current.notice = require("../lib/backend-workflow").withBackendNotice(current.notice, current.decision, current);
+      }
+    }
     catch (error) { unavailable = `\n执行回执状态不可用：${error.message}`; }
   }
   const summary = observation.formatExecutionReceipt(current, { tool: desc.name, packageName: PKG.name, packageVersion: PKG.version, mcpOutcome });
-  const body = String(text || "");
+  const body = previewText(execution, text) + taskMismatch(record, current);
   if (desc.observabilityAction) {
-    const content = [{ type: "text", text: summary + unavailable }];
+    const guidance = require("../lib/task-plan-view.cjs").planReceiptHint(current, desc.name);
+    const content = [{ type: "text", text: summary + unavailable + guidance }];
     if (body) content.push({ type: "text", text: body });
     return content;
   }

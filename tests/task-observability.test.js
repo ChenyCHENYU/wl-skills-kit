@@ -7,6 +7,16 @@ import integration from "../lib/task-integration.js";
 
 const packageRoot = path.resolve(import.meta.dirname, "..");
 const fixtures = [];
+
+it("shows the actual typecheck failure location without copying source literals", () => {
+  const report = integration.validationFacts({ pages: 1, typeCheckResult: { ran: true, errors: 2 } }, [
+    { rule: "K14", level: "warn", dir: "node_modules", text: "TS1111 other (index.ts:1)" },
+    { rule: "K14", level: "error", dir: "src/views/order", text: "TS2322 Type 'private-literal' is not assignable (data.ts:12)" },
+  ]);
+  const check = report.checks.find(item => item.id === "typecheck");
+  expect(check).toMatchObject({ status: "failed", reason: "项目类型检查发现 2 个错误，首项 TS2322 · src/views/order/data.ts:12" });
+});
+
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kit-task-"));
   fixtures.push(root);

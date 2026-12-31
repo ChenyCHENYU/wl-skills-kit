@@ -1,6 +1,47 @@
 const test = require('node:test');const assert = require('node:assert/strict');
 const {analyzeTask,phraseMatches} = require('../support/task-intent.cjs');
 const cases = [
+ ['只查角色，不允许修改菜单','菜单',false,'inspect',true],
+ ['只查字典，严禁修改菜单','菜单',false,'inspect',true],
+ ['原来要创建菜单，现在只查角色','菜单',false,'inspect',true],
+ ['仅审查 Mapper 更新行数，暂时不生成测试用例','测试用例',false,'inspect',true],
+ ['核对更新行数并修复错误','更新行数',true,'apply',true],
+ ['Do not create menus. Just query the roles.','menus',false,'inspect',true],
+ ['Review Mapper update count. Do not run tests.','tests',false,'inspect',false],
+ ['只查角色，严禁运行检查','运行检查',false,'inspect',false],
+ ['这个项目里怎么批量创建菜单？只说明怎么预览，不要写入，不调用远端服务。','创建菜单',true,'explain',false],
+ ['批量创建菜单怎么做？','菜单',true,'explain',false],
+ ['旧页面为什么出现两条滚动条','滚动条',true,'explain',false],
+ ['日历右侧空白怎么修复','日历',true,'explain',false],
+ ['Java 这类多构造器该如何检查','多构造器',true,'explain',false],
+ ['新增字段前应该检查什么','字段',true,'explain',false],
+ ['只想知道怎么修改权限','权限',true,'explain',false],
+ ['检查已创建的菜单','菜单',true,'inspect',true],
+ ['检查已创建的菜单并修改排序','菜单',true,'apply',true],
+ ['检查页面，只列出修改建议','页面',true,'inspect',true],
+ ['生成列表并说明怎么验证','列表',true,'apply',true],
+ ['修改“如何预览”按钮文案','按钮',true,'apply',true],
+ ['检查“如何修改菜单”按钮显示异常','按钮',true,'inspect',true],
+ ['如何创建菜单，先帮我预览一下','菜单',true,'inspect',true],
+ ['这个项目里怎么批量创建菜单？现在帮我创建菜单','菜单',true,'apply',true],
+ ['切换菜单再回来，订单详情右侧出现两个滚动条','订单详情',true,'inspect',true],
+ ['切换暗色主题后按钮看不清','暗色',true,'inspect',true],
+ ['切换暗色主题后按钮看不清，仅说明原因不要改代码','暗色',true,'explain',false],
+ ['切换暗色主题后修复按钮看不清的问题','暗色',true,'apply',true],
+ ['切换菜单再回来，帮我修复两个滚动条','滚动条',true,'apply',true],
+ ['检查数据库表结构与 DDL 是否同步','DDL',true,'inspect',true],
+ ['检查表结构是否同步并修复','表结构',true,'apply',true],
+ ['检查后同步菜单','菜单',true,'apply',true],
+ ['SIT 漏跑 DDL 怎么处理','DDL',true,'explain',false],
+ ['我只想看方案，暂时不要检查代码','方案',true,'plan',false],
+ ['上一版用 MachTable，这次生成订单列表用 BaseTable','MachTable',false,'apply',true],
+ ['日期组件右边好多空白，帮我看看','日期组件',true,'inspect',true],
+ ['帮我看看公共 JAR 版本不一致','JAR',true,'inspect',true],
+ ['帮我看看有什么建议','建议',true,'unspecified',false],
+ ['上次有空白，帮我看看有什么建议','空白',false,'unspecified',false],
+ ['日期组件右边好多空白，帮我看看，不要跑扫描命令','日期组件',true,'inspect',false],
+ ['查询角色可分配菜单','菜单',true,'inspect',true],
+ ['给我生成页面的方案，不要动代码','页面',true,'plan',false],
  ['按现成流程图设计退款接口','退款接口',true,'apply',true],
  ['为搜索页面做低保真草图','低保真草图',true,'apply',true],
  ['根据采购需求画交互原型','原型',true,'apply',true],
@@ -101,3 +142,12 @@ for(const [task,phrase,matched,mode,checks] of cases)test(task,() => {
  const evidence = analyzeTask(task);assert.equal(phraseMatches(task,phrase),matched);assert.equal(evidence.action.mode,mode);assert.equal(evidence.action.checksAllowed,checks);assert.equal(evidence.action.businessWritesAuthorized,false);
 });
 test('英文短语边界不被相似词误触发',() => {assert.equal(phraseMatches('serviceability','service'),false);assert.equal(phraseMatches('review Service comments','service'),true);});
+test('批量关键词匹配保留原请求边界，后续请求不替换已有判定', () => {
+ const {phraseMatcher} = require('../support/task-intent.cjs');
+ const a = phraseMatcher('上次创建菜单，这次只检查 Vue 按钮，不要创建角色');
+ const b = phraseMatcher('创建角色，不要检查 Vue');
+ const keys = ['创建菜单', '检查', '创建角色', 'Vue', 'vuex'];
+ assert.deepEqual(keys.filter(a), ['检查', 'Vue']);
+ assert.deepEqual(keys.filter(b), ['创建角色']);
+ assert.deepEqual(keys.filter(a), ['检查', 'Vue']);
+});

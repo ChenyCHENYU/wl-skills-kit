@@ -1,12 +1,13 @@
 'use strict'
 
+const { backendPlanHash, stableStringify } = require('../../lib/plan-hash')
+
 const path = require('path')
 const { withFileLock } = require('../../lib/process-lock')
 const { writeBlockReason } = require('../write-guard')
 const {
   applyBootstrap,
   buildLocalRegistry,
-  hashValue,
   planBootstrap,
 } = require('../../lib/dict-project')
 const {
@@ -54,28 +55,45 @@ function extractModules(data) {
   return Array.isArray(data) ? data : []
 }
 
-function extractBusinessModules(data) {
-  if (!data) return []
-  if (data.page && Array.isArray(data.page.records)) return data.page.records
-  if (Array.isArray(data.records)) return data.records
-  if (Array.isArray(data.list)) return data.list
-  for (const value of Object.values(data)) {
-    if (!value || typeof value !== 'object') continue
-    const nested = extractBusinessModules(value)
-    if (nested.length > 0) return nested
-  }
-  return extractModules(data)
+// Read rows and pagination from the same envelope. An unrecognized response
+// must never turn into an empty dictionary and enable an additive write.
+function modulePage(data) {
+  if (Array.isArray(data)) return { records: data }
+  if (!data || typeof data !== 'object') return null
+  if (data.page) return data.page
+  if (data.records) return data
+  if (data.list) return { ...data, records: data.list }
+  if (data.dictionary) return { records: data.dictionary.children }
+  return nestedPage(data)
 }
 
-function extractModulePage(data) {
-  if (!data || typeof data !== 'object') return null
-  if (data.page && typeof data.page === 'object') return data.page
+function nestedPage(data) {
   for (const value of Object.values(data)) {
-    if (!value || typeof value !== 'object') continue
-    const nested = extractModulePage(value)
+    if (Array.isArray(value)) continue
+    const nested = modulePage(value)
     if (nested) return nested
   }
   return null
+}
+
+function extractBusinessModules(data) {
+  return modulePage(data)?.records || []
+}
+
+function validRows(records) {
+  return Array.isArray(records) && records.every(item => item && typeof item === 'object' && !Array.isArray(item))
+}
+
+function checkedPage(data, current, label) {
+  const page = modulePage(data)
+  if (!validRows(page?.records)) {
+    throw new Error(`${label}未返回有效记录列表`)
+  }
+  if (Number(page.current ?? current) !== current) throw new Error(`${label}页码不一致，请重新预览`)
+  const pages = Number(page.pages ?? 1)
+  const minPages = Number(page.records.length > 0)
+  if (!Number.isSafeInteger(pages) || pages < minPages) throw new Error(`${label}分页信息异常`)
+  return { pages: pages || 1, total: page.total == null ? undefined : Number(page.total), records: page.records }
 }
 
 function globalDictionaryConfig(config) {
@@ -87,23 +105,27 @@ function globalDictionaryConfig(config) {
   }
 }
 
-async function queryAllModulePages(queryFn, query, config, label) {
+async function queryPages(request, label) {
   const records = []
-  const size = 200
-  let current = 1
-  let pages = 1
-  do {
-    const result = await queryFn({ ...(query || {}), current, size }, config)
+  let first
+  for (let current = 1; current <= 100; current += 1) {
+    const result = await request({ current, size: 200 })
     if (!result.ok) return result
-    records.push(...extractBusinessModules(result.data))
-    const page = extractModulePage(result.data)
-    pages = page && Number(page.pages) > 0 ? Number(page.pages) : 1
-    current += 1
-  } while (current <= pages && current <= 100)
-  if (current <= pages) {
-    return { ok: false, error: `${label}超过安全分页上限 20000 条` }
+    const page = checkedPage(result.data, current, label)
+    first ??= page
+    if (first.pages !== page.pages || first.total !== page.total) throw new Error(`${label}分页范围发生变化，请重新预览`)
+    if (records.length + page.records.length > 20000) return { ok: false, error: `${label}超过安全分页上限 20000 条` }
+    records.push(...page.records)
+    if (current === page.pages) {
+      if (page.total != null && page.total !== records.length) throw new Error(`${label}记录不完整，请核对分页`)
+      return { ok: true, data: records }
+    }
   }
-  return { ok: true, data: records }
+  return { ok: false, error: `${label}超过安全分页上限 20000 条` }
+}
+
+function queryAllModulePages(queryFn, query, config, label) {
+  return queryPages(page => queryFn({ ...query, ...page }, config), label)
 }
 
 function queryAllBusinessModules(config, query = {}) {
@@ -156,6 +178,9 @@ function mergeOnlineModules(treeModules, businessModules) {
 async function queryOnlineModules(config) {
   const treeResult = await queryDictModules(config)
   if (!treeResult.ok) throw new Error(`查询线上字典树失败: ${treeResult.error}`)
+  if (!Array.isArray(treeResult.data) && !Array.isArray(treeResult.data?.dictionary?.children)) {
+    throw new Error('字典树结构异常，无法确认已有模块与字典')
+  }
   const businessResult = await queryAllBusinessModules(config)
   if (!businessResult.ok) throw new Error(`查询线上业务字典模块失败: ${businessResult.error}`)
   const globalBusinessResult = await queryAllBusinessModules(globalDictionaryConfig(config))
@@ -178,25 +203,16 @@ function extractDetailRecords(data) {
   return Array.isArray(data) ? data : []
 }
 
-function extractDetailPage(data) {
-  return data && typeof data === 'object' && data.page ? data.page : null
-}
-
 async function queryAllDictDetails(dictId, config) {
-  const records = []
-  const size = 200
-  let current = 1
-  let pages = 1
-  do {
-    const result = await queryDictDetails(dictId, config, { current, size })
-    if (!result.ok) return result
-    records.push(...extractDetailRecords(result.data))
-    const page = extractDetailPage(result.data)
-    pages = page && Number(page.pages) > 0 ? Number(page.pages) : 1
-    current += 1
-  } while (current <= pages && current <= 100)
-  if (current <= pages) return { ok: false, error: '字典明细超过安全分页上限 20000 条' }
-  return { ok: true, data: records }
+  const result = await queryPages(page => queryDictDetails(dictId, config, page), '字典明细')
+  if (!result.ok) return result
+  const keys = new Set()
+  for (const item of result.data) {
+    if (item.dictId != null && String(item.dictId) !== String(dictId)) throw new Error('字典明细归属与目标不一致')
+    if (item.strKey == null || keys.has(String(item.strKey))) throw new Error('字典明细缺少键或存在重复键')
+    keys.add(String(item.strKey))
+  }
+  return result
 }
 
 function findModule(modules, moduleBody) {
@@ -365,8 +381,8 @@ function indexRemoteDictionaries(module, moduleCode, owners, issues) {
     if (!hasEntityId(dictionary)) issues.push(`线上字典 ${dictCode} 缺少 id`)
     const key = identityKey(dictCode)
     const owner = owners.get(key)
-    if (owner && owner.moduleCode !== moduleCode) {
-      issues.push(`线上字典 ${dictCode} 同时属于模块 ${owner.moduleCode} 和 ${moduleCode}`)
+    if (owner) {
+      issues.push(`线上字典 ${dictCode} 重复出现，所属模块 ${owner.moduleCode} 和 ${moduleCode}`)
     } else {
       owners.set(key, { moduleCode, dictionary })
     }
@@ -406,12 +422,20 @@ function inspectDictionaryName(plan, payload, onlineDict, identity) {
   return true
 }
 
-async function readDictionaryDefinition(payload, onlineDict, config) {
+function dictionaryData(data) {
+  return data?.dict || data?.dictionary || data
+}
+
+async function readDictionaryDefinition(payload, onlineDict, moduleId, config) {
   const definitionResult = await getDictItem(onlineDict.id, config)
   if (!definitionResult.ok) throw new Error(`读取字典 ${payload.dict.strSn} 定义失败: ${definitionResult.error}`)
-  const definition = definitionResult.data &&
-    (definitionResult.data.dict || definitionResult.data.dictionary || definitionResult.data)
-  if (!definition || !definition.id) throw new Error(`字典 ${payload.dict.strSn} 未返回完整定义`)
+  const definition = dictionaryData(definitionResult.data)
+  if (!hasEntityId(definition)) throw new Error(`字典 ${payload.dict.strSn} 未返回完整定义`)
+  if (String(definition.id) !== String(onlineDict.id)
+    || (definition.moduleId != null && String(definition.moduleId) !== String(moduleId))
+    || (definition.strSn != null && definition.strSn !== payload.dict.strSn)) {
+    throw new Error(`字典 ${payload.dict.strSn} 定义编号、所属模块或编码与目标不一致`)
+  }
   return definition
 }
 
@@ -466,7 +490,7 @@ function inspectOnlineDetails(plan, payload, onlineDict, onlineDetails, identity
 async function inspectExistingDictionary(plan, payload, onlineModule, onlineDict, config) {
   const identity = { moduleCode: payload.module.strSn, dictCode: payload.dict.strSn }
   if (!inspectDictionaryName(plan, payload, onlineDict, identity)) return
-  const definition = await readDictionaryDefinition(payload, onlineDict, config)
+  const definition = await readDictionaryDefinition(payload, onlineDict, onlineModule.id, config)
   inspectDictionaryOrder(plan, payload, definition, identity)
   const detailsResult = await queryAllDictDetails(onlineDict.id, config)
   if (!detailsResult.ok) throw new Error(`读取字典 ${payload.dict.strSn} 明细失败: ${detailsResult.error}`)
@@ -529,7 +553,7 @@ function emptyPlan(registry, config, args) {
     scope: args.scope === 'project' ? 'project' : 'module',
     policy: 'safe-additive',
     sysAppNo: config.sysAppNo,
-    searchRoot: args.searchRoot || 'src/views',
+    searchRoot: args.searchRoot || require("../../lib/project/kit-options.cjs").defaultPageRoot(process.env.WL_PROJECT_ROOT || process.cwd()),
     sourcePaths: registry.modules.map((module) => module.sourcePath),
     local: registry.modules.map((module) => ({ sourcePath: module.sourcePath, contract: module.contract })),
     remote: [],
@@ -559,7 +583,7 @@ async function buildReconcilePlan(args, config) {
     .localeCompare(`${b.moduleCode}:${b.dictCode || ''}:${b.type}:${b.detail && b.detail.strKey || ''}`))
   plan.issues.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
   plan.warnings.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
-  return { state: 'ready', registry, plan: { ...plan, planHash: hashValue(plan) } }
+  return { state: 'ready', registry, plan: { ...plan, planHash: backendPlanHash('dict-upsert', plan, config) } }
 }
 
 async function queryTreeOrThrow(config) {
@@ -603,6 +627,7 @@ function isReusableBusinessModule(match, payload) {
   return Boolean(
     match &&
     hasEntityId(match) &&
+    match.strSn === payload.module.strSn &&
     String(getNodeName(match)) === String(payload.module.strName),
   )
 }
@@ -669,13 +694,15 @@ async function diagnoseModuleCreateFailure(payload, config, backendError) {
     : hiddenModuleConflict(payload, details)
 }
 
-async function ensureModuleSafe(payload, config) {
+async function ensureModuleSafe(payload, config, scope) {
   let modules = await queryTreeOrThrow(config)
   let target = findModule(modules, payload.module)
   if (target) {
+    if (scope.moduleId != null && String(target.id) !== String(scope.moduleId)) throw new Error('模块编号发生变化，请重新预览')
     if (getNodeName(target) !== payload.module.strName) throw new Error(`${payload.module.strSn}: 模块名称发生冲突`)
     return requireEntityId(target, `模块 ${payload.module.strSn}`)
   }
+  if (!scope.createModule) throw new Error('模块已消失，未批准重新创建，请重新预览')
   const result = await saveDictModule(buildModuleBody(payload.module), config)
   if (!result.ok) {
     const diagnosis = await diagnoseModuleCreateFailure(payload, config, result.error)
@@ -685,23 +712,28 @@ async function ensureModuleSafe(payload, config) {
   modules = await queryTreeOrThrow(config)
   target = findModule(modules, payload.module)
   if (!target) throw new Error(`创建模块 ${payload.module.strSn} 后未能回查`)
+  if (getNodeName(target) !== payload.module.strName) throw new Error('创建后的模块名称与预览不符')
   return requireEntityId(target, `创建后的模块 ${payload.module.strSn}`)
 }
 
-async function ensureDictionarySafe(moduleNode, payload, config) {
+async function ensureDictionarySafe(moduleNode, payload, config, scope) {
   requireEntityId(moduleNode, `模块 ${payload.module.strSn}`)
   let target = findDictInModule(moduleNode, payload.dict)
   if (target) {
+    if (scope.dictId != null && String(target.id) !== String(scope.dictId)) throw new Error('字典编号发生变化，请重新预览')
     if (getNodeName(target) !== payload.dict.strName) throw new Error(`${payload.dict.strSn}: 字典名称发生冲突`)
     return requireEntityId(target, `字典 ${payload.dict.strSn}`)
   }
+  if (!scope.createDictionary) throw new Error('字典已消失，未批准重新创建，请重新预览')
   const result = await saveDictItem(buildDictBody(payload.dict, moduleNode.id), config)
   if (!result.ok) throw new Error(`创建字典 ${payload.dict.strSn} 失败: ${result.error}`)
   const modules = await queryTreeOrThrow(config)
   const refreshedModule = findModule(modules, payload.module)
   requireEntityId(refreshedModule, `模块 ${payload.module.strSn}`)
+  if (String(refreshedModule.id) !== String(moduleNode.id)) throw new Error('所属模块发生变化，请重新预览')
   target = findDictInModule(refreshedModule, payload.dict)
   if (!target) throw new Error(`创建字典 ${payload.dict.strSn} 后未能回查`)
+  if (getNodeName(target) !== payload.dict.strName) throw new Error('创建后的字典名称与预览不符')
   return requireEntityId(target, `创建后的字典 ${payload.dict.strSn}`)
 }
 
@@ -722,11 +754,12 @@ function planMissingDetails(payload, details) {
   return missing
 }
 
-async function addMissingDetailsSafe(targetDict, payload, config, completed) {
+async function addMissingDetailsSafe(targetDict, payload, config, completed, scope) {
   requireEntityId(targetDict, `字典 ${payload.dict.strSn}`)
   const result = await queryAllDictDetails(targetDict.id, config)
   if (!result.ok) throw new Error(`查询字典 ${payload.dict.strSn} 明细失败: ${result.error}`)
   const missing = planMissingDetails(payload, extractDetailRecords(result.data))
+  if (missing.some(item => !scope.details.has(item.strKey))) throw new Error(`${payload.dict.strSn}: 明细发生变化，禁止扩大写入范围，请重新预览`)
   for (const expected of missing) {
     const saveResult = await saveDictDetail(buildDetailBody(expected, payload.dict, targetDict.id), config)
     if (!saveResult.ok) throw new Error(`创建 ${payload.dict.strSn}.${expected.strKey} 失败: ${saveResult.error}`)
@@ -734,13 +767,10 @@ async function addMissingDetailsSafe(targetDict, payload, config, completed) {
   }
 }
 
-async function verifyDictionaryDefinition(targetDict, payload, config) {
-  const definitionResult = await getDictItem(targetDict.id, config)
-  if (!definitionResult.ok) throw new Error(`回查 ${payload.dict.strSn} 定义失败: ${definitionResult.error}`)
-  const definition = definitionResult.data &&
-    (definitionResult.data.dict || definitionResult.data.dictionary || definitionResult.data)
-  const actualRule = String(definition && definition.orderRule || '').toLowerCase()
-  if (!definition || definition.orderField !== payload.dict.orderField || actualRule !== payload.dict.orderRule) {
+async function verifyDictionaryDefinition(targetDict, moduleId, payload, config) {
+  const definition = await readDictionaryDefinition(payload, targetDict, moduleId, config)
+  const actualRule = String(definition.orderRule || '').toLowerCase()
+  if (definition.orderField !== payload.dict.orderField || actualRule !== payload.dict.orderRule) {
     throw new Error(`${payload.dict.strSn}: 回查排序契约不一致`)
   }
 }
@@ -756,26 +786,40 @@ function assertExpectedDetails(payload, records) {
   }
 }
 
-async function verifyDictionary(targetDict, payload, config) {
-  await verifyDictionaryDefinition(targetDict, payload, config)
+async function verifyDictionary(targetDict, moduleId, payload, config) {
+  await verifyDictionaryDefinition(targetDict, moduleId, payload, config)
   const detailResult = await queryAllDictDetails(targetDict.id, config)
   if (!detailResult.ok) throw new Error(`回查 ${payload.dict.strSn} 明细失败: ${detailResult.error}`)
   assertExpectedDetails(payload, extractDetailRecords(detailResult.data))
 }
 
-async function executeRegistry(registry, config) {
-  const completed = []
+function approvedScope(plan, payload) {
+  const moduleCode = payload.module.strSn
+  const dictCode = payload.dict.strSn
+  const present = plan.remote.find(item => item.dictCode === dictCode)
+  const changes = plan.actions.filter(item => item.dictCode === dictCode)
+  const create = changes.find(item => item.type === 'create-dictionary')
+  return {
+    createModule: plan.actions.some(item => item.type === 'create-module' && item.moduleCode === moduleCode),
+    createDictionary: Boolean(create),
+    moduleId: present?.moduleId ?? create?.moduleId,
+    dictId: present?.dictId,
+    details: new Set(changes.filter(item => item.type === 'add-detail').map(item => item.detail.strKey)),
+  }
+}
+
+async function executeRegistry({ registry, plan }, config, completed) {
   for (const module of registry.modules) {
     for (const payload of module.payloads) {
-      const moduleNode = await ensureModuleSafe(payload, config)
-      const targetDict = await ensureDictionarySafe(moduleNode, payload, config)
-      await verifyDictionaryDefinition(targetDict, payload, config)
-      await addMissingDetailsSafe(targetDict, payload, config, completed)
-      await verifyDictionary(targetDict, payload, config)
+      const scope = approvedScope(plan, payload)
+      const moduleNode = await ensureModuleSafe(payload, config, scope)
+      const targetDict = await ensureDictionarySafe(moduleNode, payload, config, scope)
+      await verifyDictionaryDefinition(targetDict, moduleNode.id, payload, config)
+      await addMissingDetailsSafe(targetDict, payload, config, completed, scope)
+      await verifyDictionary(targetDict, moduleNode.id, payload, config)
       completed.push({ type: 'verified', dictCode: payload.dict.strSn })
     }
   }
-  return completed
 }
 
 function summaryCounts(plan) {
@@ -799,7 +843,8 @@ function formatPlan(plan, mode) {
     `冲突/漂移 ${counts.issues}，线上额外项 ${counts.warnings}`,
     `planHash: ${plan.planHash}`,
     ...(plan.issues.length > 0 ? ['', '阻断项：', ...plan.issues.map((issue) => `- ${issue.message}`)] : []),
-    ...(mode === 'preview' && plan.issues.length === 0 ? ['', '确认后携带相同 planHash 并传 confirmApply: true。'] : []),
+    ...(mode === 'preview' && plan.issues.length === 0
+      ? ['', plan.actions.length ? '确认后携带相同 planHash 并传 confirmApply: true。' : '已核对现有记录，无需写入。'] : []),
   ].join('\n')
 }
 
@@ -851,6 +896,7 @@ function previewResult(plan) {
       planHash: plan.planHash,
       summary: summaryCounts(plan),
       actions: plan.actions,
+      unchanged: !blocked && !plan.actions.length,
       issues: plan.issues,
       warnings: plan.warnings,
     },
@@ -880,11 +926,12 @@ function validateConfirmedPlan(args, plan) {
     : null
 }
 
-async function verifyProjectAfterApply(args, config) {
+async function verifyProjectAfterApply(args, config, plan) {
   const verification = await buildReconcilePlan(args, config)
   if (verification.state !== 'ready' || verification.plan.issues.length > 0 || verification.plan.actions.length > 0) {
     throw new Error('执行后项目级回查仍存在待处理动作或冲突')
   }
+  if (stableStringify(verification.plan.local) !== stableStringify(plan.local)) throw new Error('执行期间本地契约发生变化，请重新预览')
   return verification.plan
 }
 
@@ -897,13 +944,13 @@ function failurePayload(error) {
 }
 
 async function executeConfirmedPlan(current, args, config) {
-  const { plan, registry } = current
+  const { plan } = current
   const invalid = validateConfirmedPlan(args, plan)
   if (invalid) return invalid
   const completed = []
   try {
-    completed.push(...await executeRegistry(registry, config))
-    const verifiedPlan = await verifyProjectAfterApply(args, config)
+    await executeRegistry(current, config, completed)
+    const verifiedPlan = await verifyProjectAfterApply(args, config, plan)
     return {
       text: `${formatPlan(plan, 'apply')}\n\n✅ 项目级回查通过；新增已完成，已有数据未覆盖、未删除。`,
       structuredContent: {
@@ -917,7 +964,7 @@ async function executeConfirmedPlan(current, args, config) {
       },
     }
   } catch (error) {
-    return errorResult(`执行中止：${error.message}；已完成项可安全重跑，不执行回滚删除`, {
+    return errorResult(`执行中止：${error.message}；请先核对已完成项，重新预览剩余变更，不自动回滚或重试`, {
       state: 'partial',
       mode: 'apply',
       planHash: plan.planHash,

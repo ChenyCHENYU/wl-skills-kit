@@ -72,7 +72,14 @@ function nextAction(result, decision, generation, staticCheck, native) {
   if (blocker) return blocker;
   if (result.executionStatus === "running") return { code: "await-result", message: "已有工具正在执行，完成后再查看同一 runId 的回执。" };
   if (generation?.status === "unverified" && staticCheck.status === "unverified") {
-    return { code: "prepare-scenario", message: "确认接口与字段后预览场景。生成或复验时复用同一 runId，以便关联产物回执。" };
+    if (decision.pageDelivery.pattern === "list-detail") return {
+      code: "prepare-scenario",
+      message: `用 ${decision.pageDelivery.tableComponent} 和修订 5 的 list-detail，按列表接口声明 detailFields。预览只读抽屉，复用同一 runId 验证翻页与切页返回。`,
+    };
+    const setup = decision.pageDelivery.tableComponent === "MachTable"
+      ? '当前使用 MachTable 服务端分页。在修订 4 场景顶层填写 "tableComponent": "MachTable"。'
+      : "当前模板使用 C_Table 和内置分页。";
+    return { code: "prepare-scenario", message: setup + "确认接口与字段后预览只读列表，生成或复验时复用同一 runId。" };
   }
   if (["unverified", "partial"].includes(staticCheck.status)) {
     return { code: "verify-source", message: "按目标文件或页面目录完成 Kit 静态检查，补齐回执中待核验的检查项。" };
@@ -133,8 +140,13 @@ function progressStages(result, generation, staticCheck, native) {
   return stages.map(stage => stage.status === "passed" ? { ...stage, status: "stale" } : stage);
 }
 
+function hasDeliveryWork(decision) {
+  return (decision?.projectVerification || decision?.pageDelivery) && !decision.pageDelivery?.previewOnly
+    && !["explain", "plan"].includes(decision.action?.mode);
+}
+
 function deliveryProgress(result, decision, root) {
-  if (!decision?.projectVerification && !decision?.pageDelivery) return null;
+  if (!hasDeliveryWork(decision)) return null;
   const records = readTools(result, root);
   const generation = decision.pageDelivery?.stage === "produce-code" ? { id: "scenario-output", ...generationState(records) } : null;
   const staticCheck = staticVerification(records, result, decision.action?.checksAllowed);

@@ -31,8 +31,9 @@
 3. runtime 轨 v1 仅支持渲染器内置标准动作（openModal/edit/del/view）；
    需要 custom handler 的页面走 codegen 轨（handler 以源码文本嵌入，不经 eval）。
 4. 创建类按钮（新增/新建/添加/创建）强制 primary 填充；dictCode 必须显式声明，禁止按字段名猜。
-5. 新建 WL scenario 可用 `scenario from-spec`，或明确声明 `"generator": { "profile": "wl-jh", "revision": 2 }`。旧 scenario 的生成器选择保持不变。接口有已确认的项目路径和分页方式时，写入 `apiConfig` 和 `deliveryProfile`。
-6. 用 `scenario validate --input <file> --json` 查看 `ready` 与 `gaps`。补齐真实操作和表单后先预览，再用 `render --confirm` 写入。执行 `wl-skills validate-page <dir>`、项目类型检查和实际交互验证后再交付。
+5. `scenario from-spec` 为 WL 独立表单和录入表单选用[修订 5](../../../../docs/scenario-template.md#编辑与提交)，为主从表选用生成器修订 4，普通列表与树表选用修订 3，其余 WL 场景使用修订 2。旧场景按原修订验证。接口路径和分页方式分别写入 `apiConfig` 和 `deliveryProfile`。仅提供 `list` 时，删除、表单、树或明细接口仍须按实际功能补齐。主从表须核对 `apiConfig.bottomList` 与 `subTables[0].linkage`，实测快速切行、重复查询、翻页与失败重试。
+6. 表单应实测重复点击、业务拒绝、超时、回读不一致和恢复。未知写入结果只按原记录查询核对，禁止自动重发。
+7. 用 `scenario validate --input <file> --json` 查看 `ready` 与 `gaps`。补齐真实操作和表单后先预览，再用 `render --confirm` 写入。执行 `wl-skills validate-page <dir>`、项目类型检查和实际交互验证后再交付。
 
 ## 往返等价性（已由 tests/scenario-roundtrip.test.js 机器锁定）
 

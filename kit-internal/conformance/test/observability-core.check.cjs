@@ -33,6 +33,39 @@ function routeOptions(task) {
   };
 }
 
+test("a single event is read-only, qualified by project, package and run, and never verifies current code", t => {
+  const options = { ...workspace(t), ...routeOptions("检查页面"), runId: "event-history" };
+  const plan = core.startTask(options);
+  const next = core.startTask({ ...options, ...routeOptions("生成页面") });
+  const query = { ...options, eventId: plan.eventId };
+  const file = path.join(options.projectRoot, plan.recordPath);
+  const original = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(path.join(options.projectRoot, "src/page.vue"), "modified");
+  const event = core.readEvent(query);
+  assert.deepEqual(event.records, [original]);
+  assert.equal(event.historyOnly, true);
+  assert.equal(event.ready, false);
+  assert.equal(event.notice.validationStatus, "unverified");
+  assert.match(core.formatStatus(event), /历史记录.*\n.*未重新验证/);
+  assert.equal(core.readStatus(options).records.length, 2);
+  for (const patch of [{ runId: undefined }, { runId: "../" }, { eventId: "" }, { eventId: [plan.eventId] },
+    { eventId: "../bad" }, { runId: "other" }, { projectRoot: workspace(t).projectRoot }, { packageName: "@agile-team/wl-skills-ui" }]) {
+    assert.throws(() => core.readEvent({ ...query, ...patch }));
+  }
+  // New files are addressable even if a sibling cannot be parsed.
+  const sibling = path.join(options.projectRoot, next.recordPath);
+  fs.writeFileSync(sibling, "{");
+  assert.deepEqual(core.readEvent(query).records, [original]);
+  fs.unlinkSync(sibling);
+  const legacy = path.join(path.dirname(file), "1234-unrelated.json");
+  fs.renameSync(file, legacy);
+  assert.deepEqual(core.readEvent(query).records, [original]);
+  for (const patch of [{ eventId: next.eventId }, { runId: "different" }, { packageName: "@agile-team/wl-skills-ui" }]) {
+    fs.writeFileSync(legacy, JSON.stringify({ ...original, ...patch }));
+    assert.throws(() => core.readEvent(query));
+  }
+});
+
 test("whole-project snapshots exclude current and legacy volatile state while preserving real inputs", t => {
   const options = workspace(t);
   const write = (relative, text) => { const file = path.join(options.projectRoot, relative); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -53,6 +86,19 @@ test("whole-project snapshots exclude current and legacy volatile state while pr
   const profileChanged = core.captureSnapshot({ ...options, targets: ["."] });
   write("src/page.vue", "changed source");
   assert.notEqual(core.captureSnapshot({ ...options, targets: ["."] }).sha256, profileChanged.sha256);
+});
+
+test("read-only guidance lists the exact selected files without claiming an execution step", t => {
+  const opts = workspace(t);
+  const task = "说明如何生成页面";
+  const decision = core.evaluateTask(routeOptions(task));
+  decision.requiredFiles.push(path.join(opts.projectRoot, "standards", "vue.md"));
+  const text = core.formatDecision(core.attachNotice({ task, decision }, opts));
+  assert.match(text, /skills[/\\]page[/\\]SKILL.md/);
+  assert.match(text, /standards[/\\]vue.md/);
+  assert.match(text, /本次不自动执行检查/);
+  assert.doesNotMatch(text, /→ 实际工具|待执行检查/);
+  assert.equal((text.match(/执行=not-executed/g) || []).length, 1);
 });
 
 test("a standalone notice respects explain-only intent and establishes a run before suggesting checks", t => {
@@ -209,6 +255,79 @@ test("runtime diagnosis catches version drift and malformed installation state w
     const value = core.inspectRuntime(options.projectRoot, { ...options, packageName: `@agile-team/wl-skills-${key}` });
     assert.equal(value.status, 'aligned'); assert.equal(value.distributedVersion, 'test-1'); assert.equal(value.hostInvocation, 'unverified');
   }
+});
+
+test("runtime recovery identifies the mismatched evidence and shares one action across route and host", t => {
+  const options = { ...workspace(t), packageVersion: "2.1.0" };
+  const { projectRoot, packageName } = options;
+  const local = path.join(projectRoot, "node_modules", packageName);
+  fs.mkdirSync(local, { recursive: true });
+  const entry = version => fs.writeFileSync(path.join(projectRoot, ".wl-skills-manifest.json"), JSON.stringify({ version }));
+  const installed = version => fs.writeFileSync(path.join(local, "package.json"), JSON.stringify({ name: packageName, version }));
+  const diagnose = () => {
+    const record = core.attachNotice({ status: "baseline", ready: true, scope: { status: "applicable" } }, options);
+    const host = core.doctorHost({ ...options, host: "codex", skillPaths: ["src/page.vue"] });
+    assert.equal(record.status, "gap");
+    assert.equal(record.notice.nextActions[0].code, "align-runtime");
+    assert.deepEqual(record.notice.nextActions[0], host.nextActions[0]);
+    assert.ok(!record.notice.nextActions.some(action => action.code === "resolve-routing"));
+    assert.ok(record.notice.nextActions[0].message.includes(record.notice.reason));
+    for (const text of [core.formatDecision(record), core.formatHostDiagnostic(host)]) {
+      assert.equal(text.split(record.notice.reason).length, 2);
+      assert.ok(text.includes(record.notice.nextActions[0].message));
+    }
+    return record.notice.nextActions[0].message;
+  };
+  entry("1.0.0");
+  installed("2.0.0");
+  assert.match(diagnose(), /项目入口 1\.0\.0，项目依赖 2\.0\.0，本次执行器 2\.1\.0.*预览本包 update/u);
+  installed("2.1.0");
+  assert.match(diagnose(), /项目入口 1\.0\.0.*预览本包 update/u);
+  entry("2.1.0");
+  options.packageVersion = "2.2.0";
+  const wrongRunner = diagnose();
+  assert.match(wrongRunner, /改用与项目依赖一致的 CLI 或 MCP/u);
+  assert.doesNotMatch(wrongRunner, /update|锁文件/u);
+  options.packageVersion = "2.1.0";
+  fs.writeFileSync(path.join(projectRoot, "package.json"), JSON.stringify({ devDependencies: { [packageName]: "2.1.0-rc.1" } }));
+  assert.match(diagnose(), /项目声明 2\.1\.0-rc\.1.*精确版本声明与锁文件/u);
+});
+
+test("uninitialized, linked and ranged projects require no new installation or sibling alignment", t => {
+  const options = { ...workspace(t), packageVersion: "2.1.0" };
+  const { projectRoot, packageName, packageVersion: version } = options;
+  const inspect = () => core.inspectRuntime(projectRoot, options);
+  fs.writeFileSync(path.join(projectRoot, ".wl-skills-ui-manifest.json"), JSON.stringify({ version: "0.1.0" }));
+  assert.equal(inspect().status, "unverified");
+  const local = path.join(projectRoot, "node_modules", packageName);
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(local, "package.json"), JSON.stringify({ name: packageName, version }));
+  assert.equal(inspect().status, "unverified");
+  fs.writeFileSync(path.join(projectRoot, ".wl-skills-manifest.json"), JSON.stringify({ version }));
+  for (const spec of ["^2.0.0", "~2.1.0", "workspace:*", "workspace:^2.0.0", "link:../kit", "catalog:", "npm:custom-kit@2.1.0"]) {
+    fs.writeFileSync(path.join(projectRoot, "package.json"), JSON.stringify({ optionalDependencies: { [packageName]: spec } }));
+    const runtime = inspect();
+    assert.equal(runtime.declaredVersion, spec);
+    assert.equal(runtime.status, "aligned", spec);
+    assert.deepEqual(runtime.warnings, []);
+    assert.equal(runtime.issue, undefined);
+  }
+});
+
+test("a CLI-only backend can recover using its managed entry without adding npm dependencies", t => {
+  const options = { ...workspace(t), packageName: "@agile-team/wl-skills-bd", packageVersion: "0.43.1" };
+  const file = path.join(options.projectRoot, ".wl-skills-bd-manifest.json");
+  fs.writeFileSync(file, JSON.stringify({ version: "0.42.0" }));
+  const diagnose = () => core.attachNotice({ status: "baseline", scope: { status: "applicable" } }, options).notice;
+  const notice = diagnose();
+  assert.match(notice.nextActions[0].message, /项目入口 0\.42\.0，本次执行器 0\.43\.1.*改用与项目入口一致/u);
+  assert.doesNotMatch(notice.nextActions[0].message, /null|锁文件|项目依赖|安装/u);
+  assert.equal(core.inspectRuntime(options.projectRoot, { ...options, packageVersion: "0.42.0" }).status, "aligned");
+  fs.writeFileSync(file, "{broken contents");
+  const invalid = diagnose();
+  assert.equal(invalid.runtime.status, "invalid");
+  assert.match(invalid.nextActions[0].message, /\.wl-skills-bd-manifest\.json .*JSON.*修复/u);
+  assert.doesNotMatch(JSON.stringify(invalid.runtime), /broken contents/u);
 });
 
 test("all package notices deny version drift without borrowing another package's state", (t) => {
@@ -657,9 +776,11 @@ test("known host diagnosis uses its native paths and aliases with actionable act
   assert.equal(report.mcpConfigs[0].status, "present");
   assert.equal(report.mcpConnection, "unverified");
   assert.ok(report.nextActions.some(item => item.code === "activate-skill" && item.message.includes("$wl-skills-kit")));
-  assert.ok(report.nextActions.some(item => item.code === "verify-mcp-connection"));
+  assert.equal(report.mcpConfiguration.status, "invalid");
+  assert.ok(report.nextActions.some(item => item.code === "review-host-mcp-configuration"));
+  assert.ok(!report.nextActions.some(item => item.code === "verify-mcp-connection"));
   const text = core.formatHostDiagnostic(report);
-  assert.match(text, /kit@test-1.*静态入口就绪/u);
+  assert.match(text, /kit@test-1.*技能入口已核对.*MCP 配置异常/u);
   assert.match(text, /宿主发现=unverified；模型读取=unverified；MCP连接=unverified/u);
   assert.match(text, /宿主启动目录=unverified/u);
   fs.appendFileSync(path.join(options.projectRoot, "AGENTS.md"), "\n<!-- wl-skills-kit:begin -->\nUse the local task gateway.\n<!-- wl-skills-kit:end -->\n");
@@ -788,6 +909,22 @@ test("a requested MCP connection diagnoses the selected host configuration witho
   assert.equal(present.mcpConfiguration.contentsInspected, true);
   assert.equal(present.mcpConfiguration.connection, "unverified");
   assert.equal(core.doctorHost({ ...options, host: "cline", skillPaths: ["src/page.vue"] }).mcpConfiguration.status, "unsupported-manual");
+});
+
+test("MCP diagnostics use the same default, scope and saved opt-out as installation", t => {
+  const options = workspace(t);
+  const report = (wlSkills, host = "gemini") => {
+    fs.writeFileSync(path.join(options.projectRoot, "package.json"), JSON.stringify({ dependencies: { [options.packageName]: options.packageVersion }, wlSkills }));
+    return core.doctorHost({ ...options, host, skillPaths: ["src/page.vue"] });
+  };
+  const hosts = ["gemini", "zcode"];
+  assert.equal(report({hosts}).mcpConfiguration.status, "missing");
+  assert.equal(report({hosts, mcpHosts: ["gemini"]}, "zcode").mcpConfiguration.excludedByScope, true);
+  assert.ok(report({hosts,mcpHosts:[]}).nextActions.some(a => a.code === "mcp-out-of-scope"));
+  assert.ok(report({hosts,mcp:false}).nextActions.some(a => a.code === "optional-mcp" && a.message.includes("update --mcp")));
+  fs.writeFileSync(path.join(options.projectRoot, ".wl-skills-manifest.json"), JSON.stringify({integration:{hosts,mcp:false}}));
+  assert.equal(report(undefined).mcpConfiguration.requested, false);
+  assert.equal(report({hosts}).mcpConfiguration.requested, true);
 });
 
 test("metadata records redact credentials and never store source contents", (t) => {

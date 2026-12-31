@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -49,6 +50,11 @@ function addModuleContract(root, folder, moduleCode, dictCode) {
   value.dictionaries[0].code = dictCode;
   value.dictionaries[0].name = `${dictCode}字典`;
   fs.writeFileSync(path.join(moduleDir, "dicts.ts"), formatModuleContract(value), "utf8");
+}
+
+function detailPage(state) {
+  state.detailReads = (state.detailReads || 0) + 1;
+  return state.detailResponse?.(state) ?? { page: { records: state.details, pages: 1, total: state.details.length } };
 }
 
 async function startBackend() {
@@ -106,7 +112,7 @@ async function startBackend() {
         state.definition = { ...state.definition, ...body };
         data = null;
       } else if (key === "GET /system/dictDtl/list") {
-        data = { page: { records: state.details, pages: 1, total: state.details.length } };
+        data = detailPage(state);
       } else if (key === "POST /system/dictDtl/save") {
         state.details.push({ id: `detail-${state.details.length + 1}`, ...body });
         data = null;
@@ -118,7 +124,7 @@ async function startBackend() {
       response.end(JSON.stringify({ code: response.statusCode === 404 ? 4004 : 2000, data }));
     });
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await once(server.listen(0, "127.0.0.1"), "listening");
   servers.push(server);
   return {
     state,
@@ -235,7 +241,7 @@ async function startEmptyBackend(options = {}) {
       }));
     });
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await once(server.listen(0, "127.0.0.1"), "listening");
   servers.push(server);
   return { state, gatewayPath: `http://127.0.0.1:${server.address().port}` };
 }
@@ -263,6 +269,49 @@ describe("dicts.ts MCP sync", () => {
     );
     expect(result).toMatchObject({ isError: true, structuredContent: { ok: false } });
     expect(result.text).toMatch(/当前项目目录内/);
+  });
+
+  it.each([
+    { id: "other" }, { moduleId: "other" }, { strSn: "other" },
+  ])("拒绝回查到其他字典定义 %j", async drift => {
+    process.env.WL_PROJECT_ROOT = createProject();
+    const backend = await startBackend();
+    Object.assign(backend.state.definition, { orderRule: "asc" }, drift);
+    const config = { gatewayPath: backend.gatewayPath, token: "token", sysAppNo: "mdata" };
+    const preview = await dictSync.handleDictUpsert({ scope: "project" }, config);
+    expect(preview.structuredContent.state).toBe("blocked");
+    expect(backend.state.writes).toEqual([]);
+  });
+
+  it.each([
+    { page: { records: [], pages: 1, total: 3 } },
+    { page: { records: [null] } },
+    { unexpected: [] },
+    { records: [{ strKey: "4", strValue: "A" }, { strKey: "4", strValue: "B" }] },
+    { records: [{ strKey: "4", strValue: "A", dictId: "other" }] },
+  ])("拒绝缺页、重复键和归属不明的明细 %j", async data => {
+    process.env.WL_PROJECT_ROOT = createProject();
+    const backend = await startBackend();
+    backend.state.definition.orderRule = "asc";
+    backend.state.detailResponse = () => data;
+    const config = { gatewayPath: backend.gatewayPath, token: "token", sysAppNo: "mdata" };
+    const preview = await dictSync.handleDictUpsert({ scope: "project" }, config);
+    expect(preview.structuredContent.state).toBe("blocked");
+    expect(backend.state.writes).toEqual([]);
+  });
+
+  it("确认后本来存在的明细消失时不扩大写入范围", async () => {
+    process.env.WL_PROJECT_ROOT = createProject();
+    const backend = await startBackend();
+    backend.state.definition.orderRule = "asc";
+    backend.state.details = [{ strKey: "0", strValue: "主数据模型", strValueCode: "sysDict.dtl.strValue.mdmModelType_0" }];
+    backend.state.detailResponse = state => state.detailReads === 3 ? { records: [] } : undefined;
+    const config = { gatewayPath: backend.gatewayPath, token: "token", sysAppNo: "mdata" };
+    const preview = await dictSync.handleDictUpsert({ scope: "project" }, config);
+    expect(preview.structuredContent.summary.addDetails).toBe(2);
+    const applied = await dictSync.handleDictUpsert({ scope: "project", confirmApply: true, planHash: preview.structuredContent.planHash }, config);
+    expect(applied.structuredContent.state).toBe("partial");
+    expect(backend.state.writes).toEqual([]);
   });
 
   it("默认只预览；线上排序漂移时全局阻断且零写入", async () => {
@@ -515,6 +564,8 @@ describe("project-wide dictionary reconcile", () => {
       addDetails: 0,
     });
     expect(rerun.structuredContent.actions).toEqual([]);
+    expect(rerun.structuredContent.unchanged).toBe(true);
+    expect(rerun.text).not.toContain("confirmApply");
   });
 
   it("预览后本地契约变化会使 planHash 失效且零写入", async () => {
@@ -548,6 +599,7 @@ describe("project-wide dictionary reconcile", () => {
       planHash: preview.structuredContent.planHash,
     }, config);
     expect(partial.structuredContent.state).toBe("partial");
+    expect(partial.structuredContent.completed).toContainEqual({ type: "add-detail", dictCode: "mdmModelType", value: "0" });
     expect([...backend.state.details.values()].flat()).toHaveLength(1);
 
     backend.state.detailSaveAttempts = 100;

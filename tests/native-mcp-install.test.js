@@ -18,6 +18,7 @@ const jsonc = require(path.join(packageRoot, "lib/shared-jsonc.cjs"));
 const roots = [];
 const matrix = [
   ["codex", ".codex/config.toml", "toml", ["mcp_servers"]],
+  ["gemini", ".gemini/settings.json", "jsonc", ["mcpServers"]],
   ["zcode", ".zcode/config.json", "jsonc", ["mcp", "servers"]],
   ["kilo", ".kilo/kilo.jsonc", "jsonc", ["mcp"]],
   ["copilot", ".mcp.json", "jsonc", ["mcpServers"]],
@@ -37,8 +38,7 @@ function put(root, rel, text) { fs.mkdirSync(path.dirname(path.join(root, rel)),
 function read(root, rel) { return fs.readFileSync(path.join(root, rel), "utf8"); }
 function manifest(root) { return JSON.parse(read(root, manifestPath)); }
 function run(root, args, expected = 0, preload) {
-  const install = ["init", "update"].includes(args[0]);
-  const result = spawnSync(process.execPath, [...(preload ? ["--require", preload] : []), cli, ...args, ...(install && false ? ["--skills-only"] : []), "--project", root], { cwd: root, encoding: "utf8", timeout: 30000 });
+  const result = spawnSync(process.execPath, [...(preload ? ["--require", preload] : []), cli, ...args, "--project", root], { cwd: root, encoding: "utf8", timeout: 30000 });
   assert.equal(result.status, expected, result.stderr || result.stdout);
   return result;
 }
@@ -60,8 +60,8 @@ function failRename(root, target) {
 afterEach(() => roots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
 
 for (const [host, rel, kind, container] of matrix) {
-  test(`native MCP selects only ${host} and diagnoses real content`, () => {
-    const root = project(); run(root, ["init", "--hosts", host, "--mcp"]);
+  test(`native MCP defaults to only ${host} and diagnoses real content`, () => {
+    const root = project(); run(root, ["init", "--hosts", host]);
     assert.deepEqual(Object.keys(manifest(root).managedMcp.records), [rel]);
     for (const candidate of new Set(matrix.map((item) => item[1]))) assert.equal(fs.existsSync(path.join(root, candidate)), candidate === rel);
     const document = format.document(read(root, rel), kind, rel);
@@ -71,7 +71,6 @@ for (const [host, rel, kind, container] of matrix) {
     assert.ok(JSON.stringify(launch).includes(path.join(fs.realpathSync(root), "node_modules", packageName, "mcp/server.js")));
     const diagnosis = planner.inspectMcpConfiguration({ projectRoot: root, packageName, host });
     assert.equal(diagnosis.status, "configured"); assert.equal(diagnosis.contentsInspected, true); assert.equal(diagnosis.connection, "unverified");
-    put(root, ".wl-skills/config/kit-sync.local.json", JSON.stringify({ gatewayPath: "http://127.0.0.1", token: "Bearer local-test", sysAppNo: "fixture" }));
     const doctor = run(root, ["check"]);
     assert.match(doctor.stdout, new RegExp(`MCP ${host}.*configured`));
     assert.match(doctor.stdout, /连接未验证/);
@@ -79,6 +78,19 @@ for (const [host, rel, kind, container] of matrix) {
     assert.equal(fs.existsSync(path.join(root, rel)), false);
   });
 }
+
+test("adding a host enables its MCP by default, while a saved opt-out survives upgrades until explicitly restored", () => {
+  const root = project();
+  run(root, ["init"]);
+  run(root, ["update", "--hosts", "codex,gemini"]);
+  assert.deepEqual(Object.keys(manifest(root).managedMcp.records).sort(), [".codex/config.toml", ".gemini/settings.json"]);
+  run(root, ["update", "--no-mcp"]);
+  run(root, ["update", "--hosts", "codex,gemini,zcode"]);
+  assert.deepEqual(manifest(root).managedMcp.records, {});
+  assert.equal(JSON.parse(read(root, "package.json")).wlSkills.packages.kit.mcp, false);
+  run(root, ["update", "--mcp"]);
+  assert.deepEqual(Object.keys(manifest(root).managedMcp.records).sort(), [".codex/config.toml", ".gemini/settings.json", ".zcode/config.json"]);
+});
 
 test("host changes and disabling MCP preserve foreign configuration bytes", () => {
   const root = project();
@@ -128,14 +140,17 @@ for (const action of ["init", "update", "clean"]) {
     if (action !== "init") run(root, ["init", "--hosts", "codex,zcode", "--mcp"]);
     const preload = failRename(root, ".zcode/config.json"); const original = tree(root);
     const args = action === "init" ? ["init", "--hosts", "codex,zcode", "--mcp"] : action === "update" ? ["update", "--no-mcp"] : ["clean"];
-    const called = spawnSync(process.execPath, ["--require", preload, cli, ...args, ...(false && action !== "clean" ? ["--skills-only"] : []), "--project", root], { cwd: root, encoding: "utf8", timeout: 30000 });
+    const called = spawnSync(process.execPath, ["--require", preload, cli, ...args, "--project", root], { cwd: root, encoding: "utf8", timeout: 30000 });
     assert.notEqual(called.status, 0); assert.match(called.stderr, /Injected native MCP write failure/);
     assert.deepEqual(tree(root), original);
   });
 }
 
-test("generated launch works from a foreign cwd and routes against WL_PROJECT_ROOT", () => {
-  const root = project(); const foreign = project(); run(root, ["init", "--hosts", "codex", "--mcp", "--kit-profile", "wl-jh"]);
+test("default launch routes from a foreign cwd without requiring sync credentials or writing a local template", () => {
+  const root = project(); const foreign = project(); run(root, ["init", "--kit-profile", "wl-jh"]);
+  assert.match(run(root, ["check"]).stdout, /本地工具无需凭据/);
+  assert.equal(fs.existsSync(path.join(root, ".wl-skills/config/kit-sync.local.json")), false);
+  assert.equal(fs.existsSync(path.join(root, ".gitignore")), false);
   const parsed = format.document(read(root, ".codex/config.toml"), "toml", ".codex/config.toml");
   const launch = parsed.mcp_servers[serverKey];
   const input = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "wls_route", arguments: { task: "创建10个菜单" } } };
@@ -144,6 +159,27 @@ test("generated launch works from a foreign cwd and routes against WL_PROJECT_RO
   const response = JSON.parse(called.stdout.trim()); const result = response.result.structuredContent;
   assert.equal(result.scope.projectRoot, fs.realpathSync(root)); assert.equal(result.scope.status, "applicable"); assert.equal(result.ready, true);
   assert.equal(fs.existsSync(path.join(foreign, ".wl-skills")), false);
+});
+
+test("business template is available on demand, stays ignored and does not invalidate a no-op upgrade", () => {
+  const root = project(); run(root, ["init", "--kit-profile", "wl-jh"]);
+  const local = ".wl-skills/config/kit-sync.local.json";
+  const before = tree(root);
+  assert.match(run(root, ["update", "--mcp", "--dry-run"]).stdout, /kit-sync\.local\.json/);
+  assert.deepEqual(tree(root), before);
+  run(root, ["update", "--mcp"]);
+  assert.ok(read(root, ".gitignore").includes(local));
+  assert.match(run(root, ["check"]).stdout, /仍含占位值/);
+  put(root, local, JSON.stringify({ gatewayPath: "http://localhost", token: "abc.def" }));
+  const after = tree(root);
+  run(root, ["update"]);
+  run(root, ["update", "--mcp"]);
+  assert.deepEqual(tree(root), after);
+  assert.match(run(root, ["check"]).stdout, /已填写 gatewayPath/);
+  put(root, ".gitignore", "# Project-owned line");
+  run(root, ["update", "--mcp"]);
+  assert.equal(read(root, ".gitignore"), "# Project-owned line\n" + local + "\n");
+  assert.equal(JSON.parse(read(root, local)).token, "abc.def");
 });
 
 test("unsupported project hosts remain manual and ambiguous Kilo files remain untouched", () => {

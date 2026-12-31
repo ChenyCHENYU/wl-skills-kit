@@ -1,6 +1,8 @@
 "use strict";
 
 const { inspectExport, inspectTemplateBindings } = require("./list-project-readiness.cjs");
+const { listTable, machDependencyGap } = require("./list-table.cjs");
+const detail = require("./list-detail.cjs");
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]*$/;
@@ -10,7 +12,7 @@ const ROW_FIELDS = new Set(["name", "label", "width"]);
 const QUERY_FIELDS = new Set(["name", "label", "type"]);
 const UNSUPPORTED = ["toolbar", "operations", "formSections", "subTables", "extensions", "features"];
 const SCENARIO_FIELDS = new Set(["kind", "schemaVersion", "generator", "pattern", "renderTrack", "page", "pageId", "componentName", "createdOn", "author",
-  "dir", "rowKey", "pageSize", "query", "columns", "robotApi", ...UNSUPPORTED]);
+  "dir", "rowKey", "pageSize", "query", "columns", "robotApi", "tableComponent", "detailFields", ...UNSUPPORTED]);
 const API_FIELDS = new Set(["module", "export", "rows", "total"]);
 
 function validIdentifier(value) {
@@ -32,7 +34,7 @@ function validDate(value) {
 }
 
 function usesProjectConventions(doc) {
-  return doc.generator?.revision === 3;
+  return [3, 4, 5].includes(doc.generator?.revision);
 }
 
 function validTimestamp(value) {
@@ -60,7 +62,9 @@ function validateHeaderMetadata(doc, errors) {
 
 function validateMetadata(doc, errors) {
   if (doc.kind !== "wl-scenario" || doc.schemaVersion !== 1) errors.push("场景必须声明 kind=wl-scenario 和 schemaVersion=1");
-  if (doc.pattern !== "list" || doc.renderTrack !== "codegen") {
+  if (detail.enabled(doc)) {
+    if (doc.pattern !== "list-detail" || doc.renderTrack !== "codegen") errors.push("RobotAdmin 修订 5 仅支持 list-detail/codegen 只读行详情");
+  } else if (doc.pattern !== "list" || doc.renderTrack !== "codegen") {
     errors.push("RobotAdmin 生成器支持 list/codegen 普通查询列表");
   }
   if (!validPageSize(doc.pageSize)) errors.push("pageSize 必须是 1～200 的整数");
@@ -76,7 +80,17 @@ function validateIdentity(doc, errors) {
   if (!validIdentifier(doc.rowKey)) errors.push("rowKey 必须声明真实数据里的稳定字段");
 }
 
+function validateTableChoice(doc, errors) {
+  if (doc.tableComponent !== undefined && (![4, 5].includes(doc.generator?.revision) || !["C_Table", "MachTable"].includes(doc.tableComponent))) {
+    errors.push("tableComponent 仅支持 RobotAdmin 修订 4 或 5 的 C_Table 或 MachTable");
+  }
+  if (doc.generator?.tableComponent !== undefined) {
+    errors.push("generator 只包含 profile 和 revision，表格请用场景顶层的 tableComponent 指定");
+  }
+}
+
 function validateShape(doc, errors) {
+  validateTableChoice(doc, errors);
   for (const field of UNSUPPORTED) {
     const value = doc[field];
     if (value !== undefined && (!value || typeof value !== "object" || Object.keys(value).length)) {
@@ -92,7 +106,8 @@ function validResponsePath(value) {
   return Array.isArray(value) && value.length > 0 && value.every(validIdentifier);
 }
 
-function validateApi(api, errors) {
+function validateApi(doc, errors) {
+  const api = doc.robotApi;
   if (!api || typeof api !== "object" || Array.isArray(api)) {
     errors.push("请声明 robotApi.module、robotApi.export 以及列表与总数的真实响应路径");
     return;
@@ -101,16 +116,22 @@ function validateApi(api, errors) {
     errors.push("robotApi.module 必须是项目内已有的 @/api/... 模块");
   }
   if (!validIdentifier(api.export)) errors.push("robotApi.export 必须是实际导出的查询函数");
-  validateResponseFields(api, errors);
+  const paging = detail.enabled(doc) && (api.page !== undefined || api.pageSize !== undefined);
+  validateResponseFields(api, errors, paging ? ["page", "pageSize"] : []);
 }
 
-function validateResponseFields(api, errors) {
+function validateResponseFields(api, errors, echo) {
+  const mapped = new Set();
   for (const field of Object.keys(api)) {
-    if (!API_FIELDS.has(field)) errors.push(`RobotAdmin robotApi 不支持 ${field}，请核对接口映射字段名`);
+    if (!API_FIELDS.has(field) && !echo.includes(field)) errors.push(`RobotAdmin robotApi 不支持 ${field}，请核对接口映射字段名`);
   }
-  for (const field of ["rows", "total"]) {
+  for (const field of ["rows", "total", ...echo]) {
     if (!validResponsePath(api[field])) {
       errors.push(`robotApi.${field} 必须是响应字段路径数组，例如 ["data", "list"]`);
+    } else if (echo.length && mapped.has(api[field].join("."))) {
+      errors.push(`robotApi.${field} 与其他返回字段指向同一路径，请分别核对页码、页容量与总数`);
+    } else {
+      mapped.add(api[field].join("."));
     }
   }
 }
@@ -156,12 +177,23 @@ function validateScenario(doc) {
   validateIdentity(doc, errors);
   validateHeaderMetadata(doc, errors);
   validateShape(doc, errors);
-  validateApi(doc.robotApi, errors);
+  validateApi(doc, errors);
+  validateDetails(doc, errors);
   if (!Array.isArray(doc.columns) || !doc.columns.length) errors.push("columns 必须声明至少一个显示列");
   else validateFields(doc.columns, "columns", ROW_FIELDS, errors);
   if (doc.query !== undefined && !Array.isArray(doc.query)) errors.push("query 必须是数组");
   else validateFields(doc.query || [], "query", QUERY_FIELDS, errors);
   return errors;
+}
+
+function validateDetails(doc, errors) {
+  if (!detail.enabled(doc)) {
+    if (doc.detailFields !== undefined) errors.push("detailFields 需要修订 5 的 list-detail 场景");
+    return;
+  }
+  if (!Array.isArray(doc.detailFields) || !doc.detailFields.length) errors.push("detailFields 至少声明一个允许展示的详情字段");
+  else validateFields(doc.detailFields, "detailFields", new Set(["name", "label"]), errors);
+  if (Array.isArray(doc.columns) && doc.columns.some(c => c?.name === "_actions")) errors.push("_actions 已用于查看详情，请调整显示列");
 }
 
 function quotedTypeScript(value) {
@@ -191,15 +223,16 @@ function emitData(doc) {
   const data = modern ? typeScriptData : value => JSON.stringify(value, null, 2);
   const rowType = `Awaited<ReturnType<typeof fetchList>>${rows.map(key => `[${literal(key)}]`).join("")}[number]`;
   const query = doc.query || [];
-  const columns = doc.columns.map(({ name, label, width }) => ({ key: name, title: label, ...(width === undefined ? {} : { width }) }));
-  const stableRowKey = [2, 3].includes(doc.generator?.revision);
+  const table = listTable(doc);
+  const columns = doc.columns.map(({ name, label, width }) => ({ ...table.column(name, label), ...(width === undefined ? {} : { width }) }));
+  const stableRowKey = [2, 3, 4, 5].includes(doc.generator?.revision);
   const keyType = stableRowKey ? "StableRowKey" : "keyof Row";
   const keyDefinition = stableRowKey ? stableRowKeyType(modern) : "";
   const filters = Object.fromEntries(query.map(({ name }) => [name, ""]));
   const filterDeclaration = modern ? projectFilterDeclaration(filters) : ` (${data(filters)} satisfies SearchFilters)`;
   const filtersType = "Omit<Parameters<typeof fetchList>[0], 'page' | 'pageSize'>";
   const searchFilters = modern ? `Partial<\n  ${filtersType}\n>` : `Partial<${filtersType}>`;
-  return `import type { StrictTableColumn } from '@robot-admin/naive-ui-components/C_Table'
+  return `${table.typeImport}
 import type { ${exported} as fetchList } from ${literal(module)}
 
 export type Row = ${rowType}
@@ -208,7 +241,7 @@ type SearchFilters = ${searchFilters}${keyDefinition}
 export const title = ${literal(doc.page)}
 export const rowKey = ${literal(doc.rowKey)} satisfies ${keyType}
 export const defaultPageSize = ${doc.pageSize || 20}
-export const columns = ${data(columns)} satisfies StrictTableColumn<Row>[]
+${detail.columns(doc, table, data, columns)}
 export const labels = ${data(Object.fromEntries(query.map(({ name, label }) => [name, label])))}
 export const makeFilters = () =>${filterDeclaration}
 `;
@@ -230,78 +263,95 @@ function templateOpenTag(tag, attributes, indent, modern) {
   return `${indent}<${tag}\n${props}\n${indent}>`;
 }
 
-function actionButton(modern, indent, attributes, label, icon) {
+function actionIcon(indent, icon, local) {
+  if (!local) return `${indent}<C_Icon
+${indent}  name="material-symbols:${icon}"
+${indent}  :size="16"
+${indent}  aria-hidden="true"
+${indent}/>`;
+  const shape = {
+    search: "M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0Z",
+    "restart-alt": "M3 4v6h6M3 10a9 9 0 1 1 2 8",
+    refresh: "M21 4v6h-6M21 10A9 9 0 0 0 5 6M3 20v-6h6M3 14a9 9 0 0 0 16 4",
+  }[icon];
+  return `${indent}<NIcon :size="16" aria-hidden="true">
+${indent}  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+${indent}    <path d="${shape}" />
+${indent}  </svg>
+${indent}</NIcon>`;
+}
+
+function actionButton(modern, indent, attributes, label, icon, local) {
   const start = templateOpenTag("NButton", attributes, indent, modern);
   if (!modern) return `${start}${label}</NButton>`;
   return `${start}
 ${indent}  <template #icon>
-${indent}    <C_Icon
-${indent}      name="material-symbols:${icon}"
-${indent}      :size="16"
-${indent}      aria-hidden="true"
-${indent}    />
+${actionIcon(indent + "    ", icon, local)}
 ${indent}  </template>
 ${indent}  ${label}
 ${indent}</NButton>`;
 }
 
-function emitFilterForm(query, modern) {
+function emitFilterForm(query, modern, local) {
   if (!query.length) return "";
   const indent = modern ? "          " : "            ";
   const fields = query.map(({ name }) => `${indent}<label>
 ${indent}  <span>{{ labels.${name} }}</span>
 ${indent}  <NInput v-model:value="filters.${name}" />
 ${indent}</label>`).join("\n");
+  const buttonIndent = local ? "            " : "          ";
+  const actions = [
+    actionButton(modern, buttonIndent, ['attr-type="submit"', 'type="primary"'], "查询", "search", local),
+    actionButton(modern, buttonIndent, ['@click="reset"'], "重置", "restart-alt", local),
+  ].join("\n");
   return `      <form @submit.prevent="search">
         <NSpace align="end">
 ${fields}
-${actionButton(modern, "          ", ['attr-type="submit"', 'type="primary"'], "查询", "search")}
-${actionButton(modern, "          ", ['@click="reset"'], "重置", "restart-alt")}
+${local ? `          <NSpace>\n${actions}\n          </NSpace>` : actions}
         </NSpace>
       </form>
 `;
 }
 
+function listBindings(doc, hasQuery, modern) {
+  const fields = [...(hasQuery ? ["filters", "search", "reset"] : []), "rows", "loading", "error", "page", "pageSize", "total", "loadList", "changePage"];
+  if (detail.enabled(doc)) fields.push("selectedRow", "openDetail", "closeDetail");
+  return modern && (hasQuery || detail.enabled(doc)) ? `\n${fields.map(field => `    ${field},`).join("\n")}\n  ` : ` ${fields.join(", ")} `;
+}
+
 function emitViewScript(doc, hasQuery, modern) {
   const indent = modern ? "  " : "";
   const literal = modern ? quotedTypeScript : JSON.stringify;
-  const fields = [...(hasQuery ? ["filters", "search", "reset"] : []), "rows", "loading", "error", "page", "pageSize", "total", "loadList", "changePage"];
-  const fieldsText = modern && hasQuery ? `\n${fields.map(field => `    ${field},`).join("\n")}\n  ` : ` ${fields.join(", ")} `;
+  const fieldsText = listBindings(doc, hasQuery, modern);
   const call = modern && !hasQuery ? "\n    useList()" : " useList()";
   return `<script setup lang="ts">
-${indent}import { ${hasQuery ? "columns, labels, rowKey, title" : "columns, rowKey, title"} } from './data'
+${listTable(doc).viewImport}${indent}import { ${detail.enabled(doc) ? "detailFields, makeTable" : "columns"}, ${hasQuery ? "labels, " : ""}rowKey, title } from './data'
 ${indent}import { useList } from './useList'
 
 ${indent}defineOptions({ name: ${literal(doc.componentName)} })
 
 ${indent}const {${fieldsText}} =${call}
-${indent}onMounted(loadList)
+${detail.enabled(doc) ? detail.viewSetup(listTable(doc)) : ""}${indent}onMounted(loadList)
 </script>`;
 }
 
 function emitView(doc) {
   const query = doc.query || [];
   const modern = usesProjectConventions(doc);
+  const local = [4, 5].includes(doc.generator?.revision);
   const alert = templateOpenTag("NAlert", ['v-if="error"', 'type="error"', 'title="列表加载失败"'], "      ", modern);
+  const card = `  <NCard :title="title">
+    <NSpace vertical>
+${emitFilterForm(query, modern, local)}${alert}
+${actionButton(modern, "        ", ['size="small"', '@click="loadList"'], "重试", "refresh", local)}
+      </NAlert>
+${listTable(doc).markup(detail.enabled(doc))}
+    </NSpace>
+  </NCard>${detail.enabled(doc) ? detail.markup : ""}`;
   return `${emitViewScript(doc, Boolean(query.length), modern)}
 
 <template>
-  <NCard :title="title">
-    <NSpace vertical>
-${emitFilterForm(query, modern)}${alert}
-${actionButton(modern, "        ", ['size="small"', '@click="loadList"'], "重试", "refresh")}
-      </NAlert>
-      <C_Table
-        v-else
-        :columns="columns"
-        :data="rows"
-        :loading="loading"
-        :row-key="rowKey"
-        :config="{ pagination: { remote: true, page, pageSize, total } }"
-        @pagination-change="changePage"
-      />
-    </NSpace>
-  </NCard>
+${local ? `  <section>\n${card.replace(/^/gmu, "  ")}\n  </section>` : card}
 </template>
 `;
 }
@@ -310,7 +360,7 @@ function responseMember(path, literal) {
   return `response${path.map(key => `[${literal(key)}]`).join("")}`;
 }
 
-function controllerLayout(modern) {
+function controllerLayout(modern, doc) {
   const call = modern ? `run(signal =>
         fetchList(
           { ...appliedFilters, page: page.value, pageSize: pageSize.value },
@@ -318,6 +368,7 @@ function controllerLayout(modern) {
         )
       )` : "run(signal => fetchList({ ...appliedFilters, page: page.value, pageSize: pageSize.value }, signal))";
   const guards = ["!Array.isArray(pageRows)", "!hasStableRowKeys(pageRows)", "!Number.isSafeInteger(count)", "count < 0"];
+  if (detail.enabled(doc)) guards.push(...detail.pageGuards(doc, responseMember, quotedTypeScript));
   const fields = ["filters", "search", "reset", "rows", "loading", "error", "page", "pageSize", "total", "loadList", "changePage"];
   return {
     call,
@@ -333,9 +384,10 @@ function emitController(doc) {
   const literal = modern ? quotedTypeScript : JSON.stringify;
   const vue = modern ? "" : "import { reactive, ref, shallowRef } from 'vue'\n";
   const composable = modern ? "" : "import { useLatestRequest } from '@/composables/useLatestRequest'\n";
-  const layout = controllerLayout(modern);
-  return `${vue}import { ${api.export} as fetchList } from ${literal(api.module)}
-${composable}import { defaultPageSize, makeFilters, rowKey, type Row } from './data'
+  const layout = controllerLayout(modern, doc);
+  const table = listTable(doc);
+  return `${vue}${table.eventImport}import { ${api.export} as fetchList } from ${literal(api.module)}
+${composable}import { defaultPageSize, ${detail.enabled(doc) ? "detailFields, " : ""}makeFilters, rowKey, type Row } from './data'
 
 /** 校验当前页的行键，避免重复标识导致选择与渲染错乱。 */
 function hasStableRowKeys(rows: Row[]) {
@@ -360,12 +412,12 @@ export function useList() {
   const total = ref(0)
   const error = ref(false)
   const { loading, run } = useLatestRequest()
-  let requestSequence = 0
+  let requestSequence = 0${detail.enabled(doc) ? detail.selection : ""}
 
   /** 从项目 API 加载当前分页，只有最新响应可以更新页面。 */
   async function loadList() {
     const request = ++requestSequence
-    error.value = false
+    error.value = false${detail.enabled(doc) ? "\n    closeDetail()" : ""}
     try {
       const response = await ${layout.call}
       if (request !== requestSequence || response === undefined) return
@@ -397,13 +449,13 @@ export function useList() {
   }
 
   /** 保持已提交的条件，只更新分页。 */
-  function changePage(nextPage: number, nextPageSize: number) {
+  ${table.changePage}
     page.value = nextPage
     pageSize.value = nextPageSize
     return loadList()
   }
 
-  return {${layout.result}}
+  return {${detail.enabled(doc) ? "\n    selectedRow,\n    openDetail,\n    closeDetail," : ""}${layout.result}}
 }
 `;
 }
@@ -459,7 +511,7 @@ function compileScenario(doc, options = {}) {
   };
 }
 
-function projectRequirements(doc) {
+function projectRequirements(doc, { projectRoot } = {}) {
   const module = `src/${doc.robotApi.module.slice(2)}`;
   const candidates = /\.[cm]?[jt]s$/.test(module) ? [module] : [`${module}.ts`, `${module}.js`, `${module}/index.ts`, `${module}/index.js`];
   const requirements = [
@@ -468,26 +520,36 @@ function projectRequirements(doc) {
       inspect: (source, file) => inspectExport(source, file, "useLatestRequest") },
   ];
   if (usesProjectConventions(doc)) {
-    requirements.push(...templateRequirements(Boolean(doc.query?.length)));
+    requirements.push(...templateRequirements(doc, projectRoot));
   }
   return requirements;
 }
 
-function templateRequirements(hasQuery) {
+function templateRequirements(doc, projectRoot) {
+  const local = [4, 5].includes(doc.generator.revision);
+  const components = doc.tableComponent === "MachTable" ? [] : ["C_Table"];
+  if (!local) components.unshift("C_Icon");
+  if (detail.enabled(doc)) components.push("NDrawer", "NDrawerContent", "NDescriptions", "NDescriptionsItem");
   const globals = ["onMounted", "reactive", "ref", "shallowRef", "useLatestRequest",
-    "NAlert", "NButton", "NCard", "NSpace", ...(hasQuery ? ["NInput"] : [])];
-  return [
+    "NAlert", "NButton", "NCard", "NSpace", ...(doc.query?.length ? ["NInput"] : []), ...(local ? ["NIcon"] : [])];
+  if (detail.enabled(doc)) globals.push("h", "onDeactivated");
+  const requirements = [
     {
       candidates: ["src/types/auto-imports.d.ts"],
       label: "自动导入声明 src/types/auto-imports.d.ts（先运行 bun run typecheck 生成）",
       inspect: (source, file) => inspectTemplateBindings(source, file, "global", globals),
     },
-    {
-      candidates: ["src/types/components.d.ts"],
-      label: "组件声明 src/types/components.d.ts（先运行 bun run typecheck 生成）",
-      inspect: (source, file) => inspectTemplateBindings(source, file, "components", ["C_Icon", "C_Table"]),
-    },
   ];
+  if (components.length) requirements.push({
+    candidates: ["src/types/components.d.ts"],
+    label: "组件声明 src/types/components.d.ts（先运行 bun run typecheck 生成）",
+    inspect: (source, file, readSource) => inspectTemplateBindings(source, file, "components", components, { projectRoot, readSource }),
+  });
+  return requirements;
 }
 
-module.exports = { compileScenario, validateScenario, projectRequirements };
+function generationGaps(doc, { projectRoot } = {}) {
+  return doc.tableComponent === "MachTable" ? [machDependencyGap(projectRoot)].filter(Boolean) : [];
+}
+
+module.exports = { compileScenario, validateScenario, projectRequirements, generationGaps };

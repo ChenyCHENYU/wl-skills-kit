@@ -57,7 +57,7 @@ afterEach(() => {
 });
 
 describe("MCP stdio server", () => {
-  it("shows a readable task plan and a real execution receipt without replacing its JSON payload", async () => {
+  it("returns one readable plan, with full evidence available without re-planning", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "wl-kit-visible-mcp-"));
     const before = process.env.WL_PROJECT_ROOT;
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -72,7 +72,25 @@ describe("MCP stdio server", () => {
       expect(planned.content[0].text).toMatch(/kit@/);
       expect(planned.content[0].text).toMatch(/runId=visible-kit/);
       expect(planned.content[0].text).toMatch(/执行=not-executed/);
-      expect(JSON.parse(planned.content[1].text)).toEqual(planned.structuredContent);
+      expect(planned.content).toHaveLength(1);
+      expect(planned.content[0].text).toMatch(/wls_status.*full/);
+      expect(Buffer.byteLength(JSON.stringify(planned))).toBeLessThan(8192);
+      const plan = planned.structuredContent;
+      expect(plan).toMatchObject({ detail: "summary", requiredChecks: ["validate"], validationStatus: "unverified",
+        fullEvidence: { tool: "wls_status", eventId: plan.eventId, arguments: { runId: "visible-kit", detail: "full" } } });
+      expect(plan.ruleSnapshot).toBeUndefined();
+      expect(plan.requiredFiles.length).toBeGreaterThan(0);
+      expect(plan.requiredFiles.every(existsSync)).toBe(true);
+      await dispatchTool(203, plan.fullEvidence.tool, plan.fullEvidence.arguments);
+      const lookup = JSON.parse(output.mock.calls.at(-1)[0]).result;
+      expect(lookup.content).toHaveLength(1);
+      expect(lookup.content[0].text).toMatch(/历史记录.*\n.*未重新验证/);
+      expect(lookup.structuredContent).toMatchObject({ historyOnly: true, ready: false, eventId: plan.eventId });
+      const history = lookup.structuredContent.records;
+      expect(history).toHaveLength(1);
+      expect(history[0].eventId).toBe(plan.eventId);
+      expect(history[0].ruleSnapshot).toBeDefined();
+      expect(history[0].decision.requiredFiles).toEqual(plan.requiredFiles);
       await dispatchTool(202, "wls_validate_page", { path: "src/views/Demo", runId: "visible-kit" });
       const checked = JSON.parse(output.mock.calls.at(-1)[0]).result;
       expect(checked.content[0].text).toMatch(/本次工具=wls_validate_page/);
@@ -80,10 +98,45 @@ describe("MCP stdio server", () => {
       expect(checked.content[0].text).toMatch(/runId=visible-kit/);
       expect(checked._meta.wlExecution.runId).toBe("visible-kit");
       expect(checked.content[0].text).not.toMatch(/状态不可用/);
+      await dispatchTool(204, "wls_status", { runId: plan.runId });
+      const live = JSON.parse(output.mock.calls.at(-1)[0]).result.structuredContent;
+      expect(live.recordsCount).toBeGreaterThan(1);
+      const { eventId } = live.tools.at(-1);
+      expect(eventId).toBeTruthy();
+      await dispatchTool(205, "wls_status", { runId: plan.runId, eventId });
+      const event = JSON.parse(output.mock.calls.at(-1)[0]).result.structuredContent;
+      expect(event.records).toHaveLength(1);
+      expect(event.records[0]).toMatchObject({ kind: "tool-finished", eventId });
     } finally {
       if (before === undefined) delete process.env.WL_PROJECT_ROOT; else process.env.WL_PROJECT_ROOT = before;
       output.mockRestore(); rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it.each(["wls_route", "wls_explain"])("keeps %s read-only and includes a full-query hint", async name => {
+    const server = startServer();
+    const args = { task: "如何批量创建菜单？", runId: "no-plan" };
+    const { result } = await server.call(1, "tools/call", { name, arguments: args });
+    expect(result.content).toHaveLength(1);
+    expect(result.content[0].text).toMatch(/SKILL\.md/);
+    expect(result.structuredContent).toMatchObject({ action: { checksAllowed: false, businessWritesAuthorized: false },
+      fullEvidence: { tool: name, detail: "full", reuseInput: true }, selectedSkills: ["menu-sync"] });
+    const { result: full } = await server.call(2, "tools/call", { name, arguments: { ...args, detail: "full" } });
+    expect(JSON.parse(full.content[1].text)).toEqual(full.structuredContent);
+    expect(full.structuredContent.requiredFiles).toEqual(result.structuredContent.requiredFiles);
+    expect(existsSync(path.join(projects.at(-1), ".wl-skills/state/kit/runs"))).toBe(false);
+  });
+
+  it("keeps the old JSON text contract on an explicit full plan and avoids false evidence on a split suggestion", async () => {
+    const server = startServer();
+    const name = "wls_task";
+    const { result: split } = await server.call(1, "tools/call", { name, arguments: { task: "创建一个菜单并生成对应页面", runId: "split" } });
+    expect(split.structuredContent).toMatchObject({ status: "ambiguous", fullEvidence: { tool: "wls_route" } });
+    expect(split.structuredContent.recordPath).toBeUndefined();
+    expect(split.content[0].text).not.toContain("wls_status");
+    const { result } = await server.call(2, "tools/call", { name, arguments: { task: "修改页面文字", detail: "full" } });
+    expect(JSON.parse(result.content[1].text)).toEqual(result.structuredContent);
+    expect(result.structuredContent.ruleSnapshot).toBeDefined();
   });
 
   it("MCP dispatch rejects non-string names and prototype members without tool records", () => {
@@ -215,7 +268,7 @@ describe("MCP stdio server", () => {
     });
     expect(response.error).toBeUndefined();
     expect(response.result.isError).toBe(true);
-    expect(response.result.content[0].text).toMatch(/配置加载失败/);
+    expect(response.result.content[0].text).toMatch(/配置加载失败.*wl-skills update --mcp.*kit-sync\.local\.json/);
   });
 
   it("畸形 params 返回 -32602 且不会让 stdio 进程崩溃", async () => {

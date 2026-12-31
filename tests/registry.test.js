@@ -171,7 +171,7 @@ describe("package.json", () => {
 
   it("作为 CLI-only 包不暴露会执行 init 的默认 main 入口", () => {
     expect(pkg.main).toBeUndefined();
-    expect(pkg.bin).toEqual({ "wl-skills": "bin/wl-skills.js" });
+    expect(pkg.bin).toEqual({ "wl-skills": "bin/wl-skills.js", "wl-page-check": "lib/page-codegen-check.js" });
   });
 
   it("description 包含与 version 一致的 vX.Y.Z", () => {

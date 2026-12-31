@@ -281,7 +281,7 @@ const DESCRIPTORS = [
       properties: {
         searchRoot: {
           type: "string",
-          description: "扫描根目录，默认 src/views，必须位于当前项目内",
+          description: "扫描根目录，默认取项目页面目录（未配置时 src/views），必须位于当前项目内",
         },
         confirmWrite: {
           type: "boolean",
@@ -332,7 +332,7 @@ const DESCRIPTORS = [
         },
         searchRoot: {
           type: "string",
-          description: "scope=project 的扫描根目录，默认 src/views",
+          description: "scope=project 的扫描根目录，默认取项目页面目录（未配置时 src/views）",
         },
         dictCodes: {
           type: "array",
@@ -521,13 +521,13 @@ const DESCRIPTORS = [
     name: "wls_code_scan",
     description:
       "扫描项目页面目录，返回 index.vue/data.ts/index.scss/api.md 完整性与 API_CONFIG 概览。" +
-      "默认扫描 src/views，可传 path 指定目录。适用于 convention-audit / Agent Pipeline 前置感知项目结构。",
+      "默认扫描项目页面目录（未配置时 src/views），可传 path 指定目录。适用于 convention-audit / Agent Pipeline 前置感知项目结构。",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
-          description: "相对项目根目录的扫描路径，默认 src/views",
+          description: "相对项目根目录的扫描路径，默认取项目页面目录（未配置时 src/views）",
         },
       },
       required: [],
@@ -543,7 +543,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "页面扫描路径，默认 src/views" },
+        path: { type: "string", description: "页面扫描路径，默认取项目页面目录（未配置时 src/views）" },
         routeFile: {
           type: "string",
           description: "路由文件路径，默认自动探测",
@@ -633,7 +633,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "页面或目录路径，默认 src/views" },
+        path: { type: "string", description: "页面或目录路径，默认取项目页面目录（未配置时 src/views）" },
         typecheck: {
           type: "boolean",
           description:
@@ -657,7 +657,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        scanPath: { type: "string", description: "扫描路径，默认 src/views" },
+        scanPath: { type: "string", description: "扫描路径，默认取项目页面目录（未配置时 src/views）" },
         limit: { type: "number", description: "最多返回页面数，默认 40，最大 1000；可配合 scanPath 分批读取" },
       },
       required: [],
@@ -673,7 +673,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "页面目录或 index.vue 路径，默认 src/views" },
+        path: { type: "string", description: "页面目录或 index.vue 路径，默认取项目页面目录（未配置时 src/views）" },
         artifact: { type: "string", enum: ["blueprint", "mirror"], description: "默认 blueprint；mirror 从真实实现提取领域镜像，不读取旧 JSON 的功能声明" },
         bundle: { type: "boolean", description: "mirror 导出时嵌入本地依赖源码，默认 false" },
         domain: { type: "string", description: "可选领域名；不传则从 src/views/<domain>/ 推断" },

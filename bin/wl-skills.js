@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * wl-skills-kit CLI v2.35.0
+ * wl-skills-kit CLI v2.36.1
  *
  * 命令:
  *   init      全量安装（默认，向后兼容）
@@ -40,8 +40,6 @@ let resolveStandardEnvProfile;
 let DEFAULT_DELIVERY_PROFILE, buildStandaloneContract, compareApiContracts;
 let readApiContract, renderApiMarkdown, validateApiContract;
 let runComponentCommand;
-let buildPageBlueprint, readPageBlueprint, summarizeBlueprint, validatePageBlueprint, writePageBlueprint;
-let buildProjectSnapshot, searchBlueprints, diffBlueprintFiles, auditPageBlueprint;
 let buildEditorConfigs;
 
 // validate / validate-page：AST + spec-align + 字典契约 + 组件目录 + W1 核对
@@ -98,20 +96,6 @@ function loadComponentEngines() {
   ({ runComponentCommand } = require("../lib/component-cli"));
 }
 
-// template / snapshot：Blueprint 模板与项目快照
-function loadTemplateEngines() {
-  ({
-    buildPageBlueprint,
-    readPageBlueprint,
-    summarizeBlueprint,
-    validatePageBlueprint,
-    writePageBlueprint,
-  } = require("../lib/page-blueprint"));
-  ({ buildProjectSnapshot } = require("../lib/project-snapshot"));
-  ({ searchBlueprints, diffBlueprintFiles } = require("../lib/blueprint-registry"));
-  ({ auditPageBlueprint } = require("../lib/blueprint-audit"));
-}
-
 // ─── 轻量基础模块（多命令共用、体量小，保持即时加载）─────────────────────
 const { AST_RULE_RANGE } = require("../lib/rule-registry");
 const { isSharedMarkdown, managedBlock, extractBlock, validMarkers, removeBlock, planBlock } = require("../lib/managed-markdown");
@@ -135,6 +119,7 @@ const { prepareMcpManifest, planMcpInstall, applyMcpInstall, mcpMessages, inspec
 
 const FILES_DIR = path.resolve(__dirname, "..", "files");
 const args = process.argv.slice(2);
+if (args[0] === "workspace") return void (process.exitCode = require("../lib/workspace-cli.cjs").main(args.slice(1)));
 // --project <path> / --project=<path>：显式指定目标项目根（安装族命令公开声明的参数）；
 // 缺省 cwd。缺值或空值必须非零退出且零写入，不得静默回落 cwd。
 // 返回：null=未传参；undefined=已传参但缺值；string=值（等号形式可为空串）
@@ -155,11 +140,10 @@ const MANIFEST_NAME = ".wl-skills/state/kit/manifest.json";
 const MANIFEST_PATH = path.join(TARGET_DIR, MANIFEST_NAME);
 const LEGACY_MANIFEST_PATH = path.join(TARGET_DIR, ".wl-skills-manifest.json");
 let consumedLegacyHash;
-const { resolveIntegration, ensureStateIgnore } = require("../lib/project-integration.cjs");
+const { resolveIntegration, ensureStateIgnore, selectedMcpHosts, requestedMcp } = require("../lib/project-integration.cjs");
 const { bindableKitProfileIds, requireKitProfile, resolveKitProfile } = require("../lib/project/kit-profile.cjs");
 const { assertKitInstallationScope, planKitBinding, profileDocuments, saveKitProjectConfig } = require("../lib/project/install-profile.cjs");
 const { applyInstallInfrastructure, infrastructureRecords, infrastructureTargets, planInstallInfrastructure } = require("../lib/project/install-infrastructure.cjs");
-const { taskGateway } = require("../lib/task-gateway");
 let installationPolicy;
 let installProfileDocuments;
 let installBindingPlan;
@@ -167,9 +151,9 @@ let interactivePreset;
 function currentPolicy(recorded) {
   if (installationPolicy) return installationPolicy;
   const installed = recorded === undefined ? readManifest() : recorded;
-  const policy = resolveIntegration({ projectRoot: TARGET_DIR, hosts: readOption("hosts") || undefined, editor: readOption("editor") || undefined,
+  const policy = resolveIntegration({ packageKey: "kit", projectRoot: TARGET_DIR, hosts: readOption("hosts") || undefined, editor: readOption("editor") || undefined,
     integration: readOption("integration") || undefined, recorded: installed,
-    mcp: args.includes("--mcp") ? true : args.includes("--no-mcp") ? false : undefined });
+    mcp: requestedMcp(args) });
   const requested = interactivePreset ?? requestedKitProfile();
   installBindingPlan = planKitBinding(TARGET_DIR, { requested, installed });
   const { profile, persist } = installBindingPlan;
@@ -258,7 +242,7 @@ const KNOWN_FLAGS = new Set([
   "--page",
   "--page-abbr",
   "--table-cid",
-  "--target", "--text", "--run-id", "--host", "--project", "--skill", "--check", "--detail",
+  "--target", "--text", "--run-id", "--event-id", "--host", "--project", "--skill", "--check", "--detail",
 ]);
 const VALUE_FLAGS = new Set([
   "--page-scope", "--page-verifier",
@@ -270,7 +254,7 @@ const VALUE_FLAGS = new Set([
   "--external-id", "--source-mode", "--components", "--plan-hash", "--path",
   "--scene", "--mode", "--component", "--min-quality", "--query", "--limit",
   "--track", "--page", "--page-abbr", "--table-cid",
-  "--target", "--text", "--run-id", "--host", "--project", "--skill", "--check", "--detail",
+  "--target", "--text", "--run-id", "--event-id", "--host", "--project", "--skill", "--check", "--detail",
 ]);
 
 function collectPositionals(cliArgs) {
@@ -344,7 +328,8 @@ if (!showHelp) {
     ["--profile-base", ["validate", "validate-page"]],
     ["--changed-from", ["validate", "validate-page"]],
     ["--check", ["verify-project"]],
-    ["--detail", ["status"]],
+    ["--detail", ["task", "route", "explain", "status"]],
+    ["--event-id", ["status"]],
   ]);
   const unavailable = args.find((arg) => {
     const commands = profileOptions.get(arg.split("=")[0]);
@@ -383,6 +368,7 @@ if (showHelp) {
     clean      构建清理（移除开发期 AI 文件，保留 src/components + src/types）
     check      环境预检（Node / 工具链 / MCP 配置 / manifest）
     diff       对比已安装文件与当前 kit 版本的差异
+    config     show / doctor / diff / explain <配置项> 查看实际生效配置及差异
     profile    查看生效预设或预览绑定效果（只读）
     validate   静态检查 src/views 页面文件、AGGrid、skills-ui runtime、mock
                集成 AST 语义级检测（${AST_RULE_RANGE}），覆盖正则无法检测的规则
@@ -414,8 +400,8 @@ if (showHelp) {
     --kit-profile <标识> profile 预览或 init/update 绑定
     --profile-base <提交> validate 使用已批准的预设基线
     --changed-from <提交> RobotAdmin validate 扫描合并基线到 HEAD 的改动（整项目、互斥 --pre-commit）
-    --hosts <ids>    选中实际宿主，逗号分隔；默认或沿用项目配置
-    --mcp / --no-mcp 显式启用或停用所选宿主的原生 MCP 配置
+    --hosts <ids>    选中实际宿主，逗号分隔。Gemini CLI、Codex、ZCode 等共用 .agents/skills
+    --mcp / --no-mcp 所选客户端默认接入 MCP，按需恢复或停用。wl-jh 显式 --mcp 还会补齐业务连接模板
     --keep-reports   clean 命令保留 .wl-skills/reports/（默认一起删除）
     --force          强制执行，跳过同版本检测（忽略已安装状态）
     --domain <name>  mock-clean 指定要清理的业务域（如 sale、mdata）
@@ -425,6 +411,7 @@ if (showHelp) {
     --typecheck      validate 额外执行 vue-tsc/tsc --noEmit（K14 类型错误零容忍）
                      类型检查较重，按项目 CI / pre-push 约定执行
     --run-id <id>    关联本次任务与真实 CLI/MCP 执行；状态不会从模型自报推断
+    --event-id <id>  status 配合 --run-id 仅读取一条历史证据。加 --json 看原始记录
     --page-scope <file.json> task 显式声明批量影响页、预期与排除理由
     --page-verifier <script.js> validate 显式运行项目既有逐页验证适配脚本（无 shell）
     --target <path>  task/route/explain 的目标（可重复）；--text 指定任务文本
@@ -610,22 +597,22 @@ function writeManifest(data) {
   atomicWriteFile(MANIFEST_PATH, JSON.stringify(data, null, 2));
 }
 
-function ensureGitIgnoreEntry(root, entry) {
-  const gitignorePath = path.join(root, ".gitignore");
+function missingIgnoreEntry(root, entry) {
+  const gitignorePath = assertProjectOwnership(root, ".gitignore");
   const existing = fs.existsSync(gitignorePath)
     ? fs.readFileSync(gitignorePath, "utf8")
     : "";
   const lines = existing.split(/\r?\n/).map((line) => line.trim());
-  if (lines.includes(entry)) return false;
+  if (lines.includes(entry)) return "";
   const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
-  fs.appendFileSync(gitignorePath, prefix + entry + "\n", "utf8");
-  return true;
+  return prefix + entry + "\n";
 }
 
 function ensureLocalSyncConfig(root) {
   const localPath = path.join(root, LOCAL_SYNC_CONFIG);
   const examplePath = path.join(FILES_DIR, EXAMPLE_SYNC_CONFIG);
-  ensureGitIgnoreEntry(root, LOCAL_SYNC_CONFIG);
+  const addition = missingIgnoreEntry(root, LOCAL_SYNC_CONFIG);
+  if (addition) fs.appendFileSync(path.join(root, ".gitignore"), addition, "utf8");
   if (!shouldCreateLocalSyncConfig(root)) return "preserved";
   if (!fs.existsSync(examplePath)) throw new Error("缺少同步配置模板: " + examplePath);
   fs.mkdirSync(path.dirname(localPath), { recursive: true });
@@ -636,6 +623,17 @@ function ensureLocalSyncConfig(root) {
 function shouldCreateLocalSyncConfig(root) {
   return ![LOCAL_SYNC_CONFIG, ".wl-skills/skills/sync/env.local.json"]
     .some(relative => fs.lstatSync(path.join(root, relative), { throwIfNoEntry: false }));
+}
+
+function applySyncTemplate(context) {
+  if (!needsSyncTemplate(currentPolicy())) return;
+  if (dryRun) {
+    if (context.writePaths.includes(LOCAL_SYNC_CONFIG)) console.log(`    将准备业务连接模板 ${LOCAL_SYNC_CONFIG}`);
+    if (missingIgnoreEntry(TARGET_DIR, LOCAL_SYNC_CONFIG)) console.log(`    将 ${LOCAL_SYNC_CONFIG} 加入 .gitignore`);
+    return;
+  }
+  if (ensureLocalSyncConfig(TARGET_DIR) === "created") console.log(`    已创建业务连接模板 ${LOCAL_SYNC_CONFIG}`);
+  else console.log("    已保留原有业务连接配置");
 }
 
 // 受保护路径（clean 不删除）
@@ -685,13 +683,17 @@ function applyInfrastructure(items, onAction, beforeWrite) {
   });
 }
 
-function installedGatewaysReady(oldManifest, policy) {
-  const gatewayHash = contentMd5(taskGateway(policy.kitProfile.id));
-  return require("../lib/host-profiles.cjs").gatewayInstallPaths(PKG.name, policy).every((rel) => {
+function installedGatewaysReady(oldManifest) {
+  return getInstallEditorConfigs().every(([rel, content]) => {
     const full = path.join(TARGET_DIR, rel);
     try {
-      return fs.lstatSync(full).isFile() && !fs.lstatSync(full).isSymbolicLink()
-        && manifestInstalledHash(oldManifest, rel) === gatewayHash && contentMd5(fs.readFileSync(full, "utf8")) === gatewayHash;
+      if (!fs.lstatSync(full).isFile() || fs.realpathSync(full) !== full) return false;
+      const current = fs.readFileSync(full, "utf8");
+      if (isSharedMarkdown(rel)) {
+        const block = managedBlock(content);
+        return validMarkers(current) && extractBlock(current) === block && oldManifest.managedBlocks?.[rel] === contentMd5(block);
+      }
+      return current === content && manifestInstalledHash(oldManifest, rel) === contentMd5(content);
     } catch { return false; }
   });
 }
@@ -718,14 +720,15 @@ function resolveInstallMode(oldManifest, incremental, label, mcpPlan, currentMcp
 }
 
 function currentInstallState(manifest, policy, mcpReady) {
-  return manifest.version === PKG.version && manifest.managedBlocks && installedGatewaysReady(manifest, policy) && mcpReady
+  if (needsSyncTemplate(policy) && (shouldCreateLocalSyncConfig(TARGET_DIR) || missingIgnoreEntry(TARGET_DIR, LOCAL_SYNC_CONFIG))) return false;
+  return manifest.version === PKG.version && manifest.managedBlocks && installedGatewaysReady(manifest) && mcpReady
     && JSON.stringify(effectiveInstallation(manifest.integration)) === JSON.stringify(effectiveInstallation(policy));
 }
 
 function effectiveInstallation(policy) {
   if (!policy) return null;
-  const { schemaVersion, integration, hosts, gatewayRoots, entryFiles, mcp, kitProfile } = policy;
-  return { schemaVersion, integration, hosts, gatewayRoots, entryFiles, mcp, kitProfile };
+  const { schemaVersion, integration, hosts, gatewayRoots, entryFiles, mcp, mcpHosts, kitProfile } = policy;
+  return { schemaVersion, integration, hosts, gatewayRoots, entryFiles, mcp, mcpHosts, kitProfile };
 }
 
 function hasNativeMcpLayout(manifest) {
@@ -1190,7 +1193,7 @@ function printInstallBridge(hasUiPackage) {
       ? "  ℹ 检测到 @agile-team/wl-skills-ui：两包独立分工，可组合触发 UI 风格对齐流程。"
       : "  ℹ 可选桥接：如需统一 UI 风格/老项目化妆层，可安装 @agile-team/wl-skills-ui。",
   );
-  console.log("  ℹ 规范插件：建议执行 pnpm dlx @robot-admin/git-standards init 接入代码质量与提交规范。\n");
+  console.log("  ℹ 查看项目生效的规则和来源：wl-skills config show\n");
 }
 
 function getInstallEditorConfigs(legacyMigrationPlanned = false) {
@@ -1301,6 +1304,12 @@ function assertManagedProjectPaths(files) {
   for (const file of new Set(files)) assertProjectOwnership(TARGET_DIR, file);
 }
 
+function needsSyncTemplate(policy) {
+  // Local MCP tools work without a backend. Keep the legacy setup path for
+  // expanded installs and explicit --mcp requests from business projects.
+  return policy.kitProfile.id === "wl-jh" && selectedMcpHosts(policy).length > 0
+    && (policy.integration === "expanded" || requestedMcp(args) === true);
+}
 function installWritePaths(validationConfig, editorConfigs, mcpPlan, infrastructure) {
   const staticPaths = installStaticPaths()
     .filter((rel) => shouldIncludeStaticFile(rel, validationConfig))
@@ -1309,7 +1318,7 @@ function installWritePaths(validationConfig, editorConfigs, mcpPlan, infrastruct
   const paths = [...staticPaths, ...editorConfigs.map(([rel]) => rel), ...mcpPlan.files.map((item) => item.path),
     ...infrastructureTargets(infrastructure), MANIFEST_NAME, ".wl-skills/state/.gitignore", path.relative(TARGET_DIR, policy.configPath)];
   if (consumedLegacyHash) paths.push(".wl-skills-manifest.json");
-  if (policy.kitProfile.id === "wl-jh" && policy.mcp) {
+  if (needsSyncTemplate(policy)) {
     paths.push(".gitignore");
     if (shouldCreateLocalSyncConfig(TARGET_DIR)) paths.push(LOCAL_SYNC_CONFIG);
   }
@@ -1344,7 +1353,7 @@ function runInstall(incremental) {
   const mcpPlan = planMcpInstall(TARGET_DIR, installationPolicy, oldManifest);
   const infrastructure = installInfrastructurePlan(installationPolicy, oldManifest);
   const mode = resolveInstallMode(oldManifest, incremental, label, mcpPlan, currentMcpLayout, infrastructure);
-  if (mode.skip) return;
+  if (mode.skip) return reportMcpInstall(installationPolicy);
   const legacyMigrationPlanned = planLegacyClinerulesMigration(oldManifest);
   const validationConfig = loadValidationConfig(TARGET_DIR);
   const editorConfigs = getInstallEditorConfigs(legacyMigrationPlanned);
@@ -1394,6 +1403,7 @@ function commitInstall(context, oldManifest) {
 function finishInstallReport(context, oldManifest) {
   reportInstallationBinding();
   printInstallStats(context, oldManifest);
+  reportMcpInstall(installationPolicy);
   if (installationPolicy.kitProfile.id === "wl-jh") printInstallBridge(projectHasUiPackage());
 }
 
@@ -1404,14 +1414,8 @@ function applyInstallSteps(context, oldManifest) {
   // ── Step 1: 复制 files/ 静态文件 ───────────────────
   installStaticFiles(context);
 
-  // 本地凭据配置不进入 manifest：init 创建，update/clean 永不覆盖或删除。
-  if (!dryRun && currentPolicy().mcp && currentPolicy().kitProfile.id === "wl-jh") {
-    const localConfigAction = ensureLocalSyncConfig(TARGET_DIR);
-    console.log(
-      "    本地配置: " + LOCAL_SYNC_CONFIG +
-      (localConfigAction === "created" ? "（已从 example 创建）" : "（已保留）"),
-    );
-  }
+  // 本地凭据配置不进入 manifest，update/clean 永不覆盖或删除。
+  applySyncTemplate(context);
 
   // ── Step 2: 动态生成编辑器配置文件 ────────────────────────────────
   for (const entry of context.editorConfigs) installEditorConfig(entry, context);
@@ -1694,47 +1698,42 @@ function checkPreCommitHook(huskyExists) {
   }
 }
 
-function syncEnvironmentPath() {
-  return [
-    ".wl-skills/config/kit-sync.local.json",
-    ".wl-skills/skills/sync/env.local.json",
-    ".github/skills/sync/env.local.json",
-  ].map((relPath) => path.join(TARGET_DIR, relPath))
-    .find((filePath) => fs.existsSync(filePath));
-}
-
-function hasConfiguredToken(env) {
-  const value = String(env.token || "");
-  return Boolean(env.token) && !["Bearer Token", "你的", "请填入"].some((text) =>
-    value.includes(text),
-  );
-}
-
 function checkSyncEnvironment() {
-  const envPath = syncEnvironmentPath();
-  if (!envPath && !currentPolicy().mcp) return createCheck("MCP env.local.json", true, "未启用 MCP；需要时显式 --mcp 并配置凭据");
-  if (!envPath) return createCheck("MCP env.local.json", false, "缺失");
+  const { syncConfigPath, loadConfig } = require("../mcp/config");
+  const file = syncConfigPath(TARGET_DIR);
+  const name = file ? "MCP " + path.basename(file) : "业务连接";
+  if (!file) return { name, info: true, ok: true, detail: "本地工具无需凭据。同步菜单或字典前可执行 wl-skills update --mcp 生成连接模板" };
   try {
-    const env = JSON.parse(fs.readFileSync(envPath, "utf8"));
-    const gatewayOk = Boolean(env.gatewayPath) && !String(env.gatewayPath).includes("你的网关");
-    const ok = gatewayOk && hasConfiguredToken(env);
-    return createCheck("MCP env.local.json", ok, ok ? "已填写 gatewayPath/token" : "存在但仍含占位值");
+    loadConfig(TARGET_DIR);
+    return createCheck(name, true, "已填写 gatewayPath/token，未连接后台");
   } catch (error) {
-    return createCheck("MCP env.local.json", false, "JSON 解析失败：" + error.message);
+    if (error.message.includes("占位值")) return { name, info: true, ok: true, detail: "存在但仍含占位值，仅影响后台调用" };
+    return createCheck(name, false, error.message);
   }
 }
 
-function checkMcpServer() {
-  const installed = path.join(
-    TARGET_DIR,
-    "node_modules",
-    "@agile-team",
-    "wl-skills-kit",
-    "mcp",
-    "server.js",
-  );
-  const bundled = path.join(__dirname, "..", "mcp", "server.js");
-  return createCheck("MCP server", [installed, bundled].some(fs.existsSync), "server.js 可发现");
+function checkMcpHost(host) {
+  const name = "MCP " + host;
+  const { status } = inspectMcpInstall(TARGET_DIR, host);
+  if (status === "unsupported-manual") return { name, info: true, ok: true, detail: "该客户端需在其 MCP 设置中手动添加项目服务" };
+  if (status === "configured") return createCheck(name, true, "configured，已核对服务配置和项目依赖，连接未验证");
+  const detail = status === "runtime-missing"
+    ? "本项目缺少可用的 @agile-team/wl-skills-kit 依赖，请先在项目内安装，再重载客户端"
+    : `请核对 wl-skills doctor-host --host ${host} --json`;
+  return createCheck(name, false, status + "，" + detail);
+}
+
+function reportMcpInstall(policy) {
+  if (dryRun) return;
+  const ready = [];
+  for (const host of selectedMcpHosts(policy)) {
+    const row = checkMcpHost(host);
+    if (row.ok && !row.info) ready.push(host);
+    else console.log(`    ${row.name} — ${row.detail}`);
+  }
+  if (ready.length) console.log(`    MCP 配置已核对（${ready.join("、")}），重载客户端后查看工具列表，连接未验证`);
+  if (!policy.mcp) console.log("    项目已停用 MCP 自动配置。执行 wl-skills update --mcp 可恢复");
+  else if (!selectedMcpHosts(policy).length) console.log("    所选客户端均不在 MCP 配置范围内，请核对 wlSkills.mcpHosts");
 }
 
 function checkWlProjectTooling(integration) {
@@ -1757,16 +1756,11 @@ function collectEnvironmentChecks() {
     checkNodeRuntime(),
     ...(isWl ? checkWlProjectTooling(policy.integration) : []),
     createCheck(MANIFEST_NAME, manifest, manifest ? `已安装 v${manifest.version}` : "未安装"),
-    checkMcpServer(),
     createCheck("Kit 预设", true, policy.kitProfile.id),
   ];
-  if (isWl) checks.push(checkSyncEnvironment());
-  if (policy.mcp) {
-    for (const host of policy.hosts) {
-      const inspected = inspectMcpInstall(TARGET_DIR, host);
-      checks.push(createCheck(`MCP ${host}`, inspected.status === "configured", `${inspected.status}；内容已检查=${inspected.contentsInspected === true}；连接未验证`));
-    }
-  }
+  const hosts = selectedMcpHosts(policy);
+  checks.push(...hosts.map(checkMcpHost));
+  if (isWl && hosts.length) checks.push(checkSyncEnvironment());
   return checks;
 }
 
@@ -1780,7 +1774,7 @@ function runCheck() {
 
   for (const item of checks) {
     console.log(
-      "  " + statusIcon(item.ok) + " " + item.name + " — " + item.detail,
+      "  " + (item.info ? "ℹ" : statusIcon(item.ok)) + " " + item.name + " — " + item.detail,
     );
   }
   printProfileGuidance(installBindingPlan.profile);
@@ -2047,7 +2041,7 @@ function inspectPageDirectory(dir, names) {
 }
 
 function scanPageDirs(scanRel, validationConfig, pageFiles) {
-  const scanDir = resolveProjectPath(TARGET_DIR, scanRel || "src/views", { allowRoot: true });
+  const scanDir = resolveProjectPath(TARGET_DIR, scanRel || pageRoot(), { allowRoot: true });
   if (!fs.existsSync(scanDir)) return [];
   const dirs = groupFilesByDirectory(pageFiles || walkValidationFiles(scanDir, TARGET_DIR));
   const pages = [];
@@ -2627,8 +2621,14 @@ function finishStrictValidation(errors, warns) {
   process.exitCode = 1;
 }
 
+function pageRoot() {
+  return require("../lib/project/kit-options.cjs").defaultPageRoot(TARGET_DIR);
+}
+
+let repair;
 function validationScanPath() {
-  return require("../lib/validation-scope").validationScope(args, positional);
+  if (repair) return repair.scanPath;
+  return require("../lib/validation-scope").validationScope(args, positional, pageRoot);
 }
 
 function printValidationHeader(scanPath) {
@@ -2755,7 +2755,7 @@ function reportJsonValidation(scanPath, summary, issues) {
   const errors = countValidationIssues(issues, "error");
   const warns = countValidationIssues(issues, "warn");
   const ok = errors === 0 && (!strict || warns === 0);
-  console.log(JSON.stringify({ ok, scanPath, requestedTarget: validationScanPath(), summary: { ...summary, errors, warns },
+  console.log(JSON.stringify({ ok, scanPath, requestedTarget: repair?.target || validationScanPath(), ...(repair ? { repair } : {}), summary: { ...summary, errors, warns },
     ...(validationReceipt ? { runId: validationReceipt.runId, executionStatus: validationReceipt.executionStatus, validationStatus: validationReceipt.validationStatus, checks: validationReceipt.checks, receiptPath: validationReceipt.recordPath } : {}),
     issues: issues.map((issue) => ({ level: issue.level || "warn", dir: issue.dir,
       rule: issue.rule || null, text: issue.text, ...(issue.line ? { line: issue.line } : {}), ...(issue.check ? { check: issue.check } : {}) })) }));
@@ -2763,12 +2763,13 @@ function reportJsonValidation(scanPath, summary, issues) {
 }
 
 function reportEmptyValidation(scanPath, jsonOutput, stagedSet, validationConfig, allPages) {
-  if (jsonOutput && !preCommit) {
+  if ((jsonOutput || repair) && !preCommit) {
     const issues = [
       { level: "error", dir: scanPath, rule: "PAGE", text: "未发现包含 index.vue 的页面目录" },
     ];
     recordValidation({ pages: 0, checkedFiles: [] }, issues);
-    reportJsonValidation(scanPath, { pages: 0 }, issues);
+    if (jsonOutput) reportJsonValidation(scanPath, { pages: 0 }, issues);
+    else handleEmptyValidationPages(stagedSet, scanPath, validationConfig, allPages);
     return;
   }
   handleEmptyValidationPages(stagedSet, scanPath, validationConfig, allPages);
@@ -2778,7 +2779,8 @@ let validationHandle;
 
 function recordValidation(summary, issues) {
   const integration = require("../lib/task-integration");
-  summary.requestedTarget = validationScanPath();
+  if (repair) require("../lib/commands/fix").bindRepair(summary, repair);
+  summary.requestedTarget = repair?.target || validationScanPath();
   if (command !== "validate") summary.invokedAs = command;
   validationReceipt = integration.core.finishExecution(validationHandle, integration.scopedValidationFacts(validationHandle, summary, issues, strict, readOption("--page-verifier") || undefined));
 }
@@ -2797,7 +2799,14 @@ function changeRangeForValidation(profile, target) {
 
 function runValidate() {
   const integration = require("../lib/task-integration");
-  const target = validationScanPath();
+  let target;
+  try { target = validationScanPath(); }
+  catch (error) {
+    process.exitCode = 1;
+    if (args.includes("--json")) console.log(JSON.stringify({ ok: false, issues: [{ level: "error", rule: "CONFIG", text: error.message }] }));
+    console.error(error.message);
+    return;
+  }
   let scanPath = target;
   let profile;
   let changeRange;
@@ -3410,45 +3419,28 @@ function runStandardEnv() {
   if (result.blocked || result.validation?.valid === false) process.exitCode = 1;
 }
 
-function fixTarget() {
-  const flags = args.filter(arg => arg === "--target" || arg.startsWith("--target="));
-  if (flags.length > 1 || positional.length > 2) throw new Error("fix 只接受一个目标文件或目录");
-  const target = readOption("--target");
-  if (flags.length && !target) throw new Error("--target 缺少有效路径");
-  if (target && positional[1] && target !== positional[1]) throw new Error("fix 的位置目标与 --target 冲突");
-  return target || positional[1] || "src/views";
-}
-
 function runFix() {
   loadFixEngines();
-  const scanPath = fixTarget();
-  console.log("");
-  console.log("  wl-skills-kit v" + PKG.version + "  [fix]" + (dryRun ? "  [dry-run]" : ""));
-  console.log("  扫描目录: " + scanPath);
-  console.log("");
-
-  const { requireKitProfile } = require("../lib/project/kit-profile.cjs");
-  const profile = requireKitProfile(TARGET_DIR, { legacyStandalone: true });
-  const result = runSafeFix(TARGET_DIR, scanPath, { dryRun, platformFixes: profile.id === "wl-jh" });
-  if (result.files.length === 0) {
-    console.log("  ✔ 未发现可自动修复的机械偏差");
-    console.log("");
+  const { prepareFix, recheckTarget } = require("../lib/commands/fix");
+  const options = prepareFix(TARGET_DIR, args, pageRoot);
+  const result = runSafeFix(TARGET_DIR, options.target, options);
+  if (!args.includes("--json")) printFixResult(result, options);
+  if (options.dryRun) {
+    if (args.includes("--json")) console.log(JSON.stringify({ ...result, phase: "preview", target: options.target, profile: options.profile, validationStatus: "unverified" }));
     return;
   }
-  for (const f of result.files) {
-    for (const change of f.changes) {
-      console.log("  " + (dryRun ? "将修复" : "已修复") + "  " + f.rel + " — " + change);
-    }
+  repair = { ...result, target: options.target, scanPath: recheckTarget(TARGET_DIR, options.target), profile: options.profile };
+  if (!args.includes("--json")) console.log("  正在复验 " + repair.scanPath + "，以页面复验结果判断是否仍有偏差。");
+  runValidate();
+}
+
+function printFixResult(result, options) {
+  console.log("  目标 " + options.target + " · " + options.profile);
+  if (!result.files.length) console.log("  未发现可自动修复的机械偏差");
+  for (const file of result.files) {
+    for (const change of file.changes) console.log("  " + (dryRun ? "将修复" : "已修复") + "  " + file.rel + " — " + change);
   }
-  console.log("");
-  console.log(
-    "  " + (dryRun ? "预览" : "完成") + "：" + result.fixedCount + " 处机械修复，涉及 " + result.files.length + " 个文件",
-  );
-  if (!dryRun) {
-    console.log("");
-    console.log("  → 建议执行 wl-skills validate 复扫确认；语义级偏差仍需 AI 或人工处理");
-  }
-  console.log("");
+  if (dryRun) console.log("  修复计划哈希 " + result.planHash);
 }
 
 function loadDeliveryProfile() {
@@ -3593,141 +3585,6 @@ function runContract() {
   }
 }
 
-function templateAction() {
-  return positional.slice(1).find((value) => ["extract", "mirror", "validate", "search", "diff", "audit"].includes(value)) || "extract";
-}
-
-function runTemplateMirror() {
-  const { buildPageMirror, writePageMirror } = require("../lib/page-mirror");
-  const spec = buildPageMirror(TARGET_DIR, readOption("path"), { bundle: args.includes("--bundle"), domain: readOption("domain") });
-  const written = args.includes("--confirm") && !dryRun
-    ? writePageMirror(TARGET_DIR, spec, readOption("output")) : null;
-  if (args.includes("--json")) {
-    console.log(JSON.stringify({ state: written ? "written" : "preview", outputPath: written, mirror: spec }, null, 2));
-  } else {
-    console.log(`  ✔ 已从真实实现提取页面镜像：${spec.page}，${spec.mirror.sources.length} 份源码证据`);
-    console.log(written ? `  已写入：${written}` : "  预览不写入；--confirm 写入镜像，--bundle 同时携带本地依赖源码");
-  }
-}
-
-function reportBlueprint(blueprint, extra = {}) {
-  const payload = { ...extra, summary: summarizeBlueprint(blueprint), blueprint };
-  if (args.includes("--json")) {
-    console.log(JSON.stringify(payload, null, 2));
-    return;
-  }
-  const { summary } = payload;
-  console.log("  ✔ 页面蓝图预览（不含业务代码）");
-  console.log(`  blueprintId: ${summary.blueprintId}`);
-  console.log(`  domain/scene: ${summary.domain}/${summary.scene}`);
-  console.log(`  mode: ${summary.mode}`);
-  console.log(`  slots: query=${summary.querySlots}, columns=${summary.columnSlots}, toolbar=${summary.toolbarSlots}, operations=${summary.operationSlots}`);
-  console.log(`  dependencies: api=${summary.apiOperations}, dict=${summary.dictionarySlots}`);
-  console.log(`  quality: ${summary.qualityScore}`);
-}
-
-function runTemplate() {
-  loadTemplateEngines();
-  try {
-    const action = templateAction();
-    const inputPath = readOption("path", "src/views");
-    const actions = {
-      mirror: runTemplateMirror,
-      validate: runTemplateValidate,
-      search: runTemplateSearch,
-      diff: runTemplateDiff,
-      audit: runTemplateAudit,
-    };
-    if (Object.hasOwn(actions, action)) return actions[action](inputPath);
-    const jsonOutput = args.includes("--json");
-    const blueprint = buildPageBlueprint(TARGET_DIR, inputPath, {
-      domain: readOption("domain"),
-      scene: readOption("scene"),
-    });
-    if (args.includes("--confirm") && !dryRun) {
-      const written = writePageBlueprint(TARGET_DIR, blueprint, readOption("output"));
-      reportBlueprint(blueprint, { ok: true, state: "written", outputPath: written });
-      if (!jsonOutput) console.log(`  ✔ 已写入：${written}`);
-      return;
-    }
-    reportBlueprint(blueprint, { ok: true, state: "preview" });
-    if (!jsonOutput) console.log("  ℹ 传 --confirm 才写入蓝图；传 --json 获取完整机器可读结果");
-  } catch (error) {
-    console.error(`  ✖ 页面蓝图失败：${error.message}`);
-    process.exitCode = 1;
-  }
-}
-
-function runTemplateValidate(inputPath) {
-  const blueprint = readPageBlueprint(TARGET_DIR, inputPath);
-  if (blueprint.role === "mirror") return reportMirrorValidation(blueprint);
-  const errors = validatePageBlueprint(blueprint);
-  reportBlueprint(blueprint, { ok: errors.length === 0, errors });
-  if (errors.length) process.exitCode = 1;
-}
-
-function reportMirrorValidation(mirror) {
-  const { inspectPageMirror } = require("../lib/page-mirror");
-  const errors = inspectPageMirror(TARGET_DIR, mirror);
-  if (args.includes("--json")) console.log(JSON.stringify({ ok: !errors.length, state: errors.length ? "stale" : "valid", errors }, null, 2));
-  else console.log(errors.length ? `  镜像需要重新提取：${errors.join("；")}` : "  ✔ 镜像源码证据与真实实现一致");
-  if (errors.length) process.exitCode = 1;
-}
-
-function runTemplateSearch() {
-  const result = searchBlueprints(TARGET_DIR, {
-    scanPath: readOption("path") || undefined,
-    domain: readOption("domain"), scene: readOption("scene"), mode: readOption("mode"),
-    component: readOption("component"), minQuality: readOption("min-quality"),
-    query: readOption("query"), limit: readOption("limit", "20"),
-    includeBlueprint: args.includes("--include-blueprint"),
-  });
-  if (args.includes("--json")) return console.log(JSON.stringify(result, null, 2));
-  console.log(`  ✔ Blueprint 检索完成：命中 ${result.total} 个，返回 ${result.returned} 个${result.truncated ? "（结果已截断）" : ""}`);
-  for (const item of result.items) console.log(`  - ${item.path}: ${item.blueprintId}, quality=${item.summary.qualityScore}`);
-}
-
-function runTemplateDiff() {
-  const result = diffBlueprintFiles(TARGET_DIR, readOption("left"), readOption("right"));
-  if (args.includes("--json")) console.log(JSON.stringify(result, null, 2));
-  else console.log(result.equal ? "  ✔ 两份 Blueprint 结构一致" : `  ⚠ Blueprint 差异：${result.changedCount} 处`);
-  if (!result.equal && args.includes("--strict")) process.exitCode = 1;
-}
-
-function runTemplateAudit(inputPath) {
-  const blueprint = readPageBlueprint(TARGET_DIR, inputPath);
-  const result = auditPageBlueprint(blueprint);
-  if (args.includes("--json")) console.log(JSON.stringify({ ok: result.ok, state: result.ok ? "audited" : "invalid", audit: result }, null, 2));
-  else console.log(result.ok ? `  ✔ Blueprint 脱敏与质量门禁通过：${result.score} 分` : `  ✖ Blueprint 门禁失败：${result.errors.join("；")}`);
-  if (!result.ok) process.exitCode = 1;
-}
-
-function runSnapshot() {
-  loadTemplateEngines();
-  try {
-    const snapshot = buildProjectSnapshot(TARGET_DIR, {
-      scanPath: readOption("path", "src/views"),
-      limit: readOption("limit", "200"),
-    });
-    if (args.includes("--json")) {
-      console.log(JSON.stringify(snapshot, null, 2));
-      return;
-    }
-    console.log(`  ✔ 项目快照完成：${snapshot.pageCount} 个页面，成功 ${snapshot.returnedCount - snapshot.failedCount}，失败 ${snapshot.failedCount}${snapshot.truncated ? "（结果已截断）" : ""}`);
-    for (const page of snapshot.pages) {
-      if (!page.ok) {
-        console.log(`  - ${page.path}: 失败（${page.error}）`);
-        continue;
-      }
-      const { summary } = page;
-      console.log(`  - ${page.path}: ${summary.mode}, slots=${summary.querySlots}/${summary.columnSlots}/${summary.toolbarSlots}/${summary.operationSlots}, api=${summary.apiOperations}, dict=${summary.dictionarySlots}`);
-    }
-  } catch (error) {
-    console.error(`  ✖ 项目快照失败：${error.message}`);
-    process.exitCode = 1;
-  }
-}
-
 function requestedComponentNames() {
   return readOption("components")
     .split(",")
@@ -3788,6 +3645,9 @@ switch (command) {
   case "check":
     try { runCheck(); } catch (error) { console.error(`  ✖ 检查未完成：${error.message}`); process.exitCode = 1; }
     break;
+  case "config":
+    require("../lib/commands/config.cjs").configCli(TARGET_DIR, positional.slice(1), args.slice(1));
+    break;
   case "profile":
     try { runProfile(); } catch (error) { console.error(error.message); process.exitCode = 1; }
     break;
@@ -3814,7 +3674,8 @@ switch (command) {
     break;
   case "fix":
     try { runFix(); } catch (error) {
-      console.error(`  ✖ 修复未执行：${error.message}`);
+      if (args.includes("--json")) console.log(JSON.stringify({ok: false, validationStatus: "unverified", message: error.message, repair}));
+      console.error(`  ✖ 修复或复验未完成：${error.message}`);
       process.exitCode = 1;
     }
     break;
@@ -3839,10 +3700,8 @@ switch (command) {
     });
     break;
   case "template":
-    runTemplate();
-    break;
   case "snapshot":
-    runSnapshot();
+    require("../lib/template-cli")({ command, positional, args, readOption, pageRoot, TARGET_DIR, dryRun });
     break;
   case "scenario":
     require("../lib/commands/scenario.js").runScenario({

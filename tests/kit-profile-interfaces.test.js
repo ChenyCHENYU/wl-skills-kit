@@ -159,6 +159,75 @@ test("项目协议目录和 MCP 使用同一套工具授权，直呼与跨项目
   expect(existsSync(path.join(wl, outputPath))).toBe(false);
 });
 
+test("公司页面检查的 CLI 任务和 MCP 同一回执使用检查技能", () => {
+  const root = project("wl-jh");
+  const file = path.join(root, "package.json");
+  const pkg = JSON.parse(readFileSync(file, "utf8"));
+  Object.assign(pkg.dependencies, { "@jhlc/common-core": "*", "ag-grid-community": "*", "element-plus": "*" });
+  writeFileSync(file, JSON.stringify(pkg));
+  const runId = "check-wl-jh";
+  const target = "src/views/Demo/index.vue";
+  const response = cli(root, "task", "检查订单列表页面的表格和按钮样式", "--target", target, "--run-id", runId, "--json");
+  expect(response.status, response.stderr).toBe(0);
+  const result = JSON.parse(response.stdout);
+  expect(result).toMatchObject({ selectedSkills: ["convention-audit"], action: { mode: "inspect" },
+    pageDelivery: { stage: "inspect-code" }, requiredChecks: ["validate"] });
+  expect(result.requiredFiles.some(path => path.includes("page-codegen"))).toBe(false);
+  const [status] = rpc(root, [["tools/call", { name: "wls_status", arguments: { runId } }]]);
+  expect(status.result.structuredContent).toMatchObject({ runId, decision: { selectedSkills: ["convention-audit"] } });
+  expect(status.result.content[0].text).not.toContain("page-codegen");
+});
+
+test("RobotAdmin MCP 规划和同任务状态均说明模板与表格要求不一致", () => {
+  const root = project("robot-admin");
+  const runId = "robot-table-choice";
+  const [plan] = rpc(root, [["tools/call", { name: "wls_task", arguments: {
+    task: "使用 MachTable 生成销售列表", targets: ["src/views/Demo"], runId,
+  } }]]);
+  expect(plan.result.structuredContent).toMatchObject({ status: "gap", selectedSkills: [], ready: false });
+  expect(plan.result.content[0].text).toMatch(/C_Table.*MachTable/);
+  const [status] = rpc(root, [["tools/call", { name: "wls_status", arguments: { runId } }]]);
+  expect(status.result.structuredContent).toMatchObject({ runId, deliveryProgress: { status: "blocked" } });
+  expect(status.result.content[0].text).toContain("validate-page");
+});
+
+test("RobotAdmin 详情任务在 MCP 计划与查询中保留已选表格和只读范围", () => {
+  const root = project("robot-admin");
+  const runId = "drawer-plan";
+  const [plan] = rpc(root, [["tools/call", { name: "wls_task", arguments: {
+    task: "生成带只读详情抽屉的用户列表", targets: ["src/views/Demo"], runId,
+  } }]]);
+  const [status] = rpc(root, [["tools/call", { name: "wls_status", arguments: { runId } }]]);
+  const expected = { pattern: "list-detail", tableComponent: "C_Table" };
+  expect(plan.result.structuredContent.pageDelivery).toMatchObject(expected);
+  expect(status.result.structuredContent.notice.pageDelivery).toMatchObject(expected);
+  for (const { result } of [plan, status]) expect(result.content[0].text).toContain("detailFields");
+});
+
+test("RobotAdmin MCP 只对实际选定的 MachTable 提供专用生成提示，保留同任务选择", () => {
+  const root = project("robot-admin");
+  require("./fixtures/robot-mach.cjs")(root);
+  const runId = "mach-table-choice";
+  const [plan] = rpc(root, [["tools/call", { name: "wls_task", arguments: {
+    task: "使用 MachTable 生成销售列表", targets: ["src/views/Demo"], runId,
+  } }]]);
+  expect(plan.result.structuredContent).toMatchObject({ status: "matched", selectedSkills: ["page-codegen"],
+    pageDelivery: { tableComponent: "MachTable" } });
+  expect(plan.result.content[0].text).toContain("tableComponent");
+  const [status] = rpc(root, [["tools/call", { name: "wls_status", arguments: { runId } }]]);
+  expect(status.result.structuredContent.notice.pageDelivery.tableComponent).toBe("MachTable");
+  expect(status.result.content[0].text).toContain("MachTable");
+  for (const task of ["按 MachTable 生成一个销售列表", "MachTable 生成订单列表", "新建 mach-table 用户列表", "生成用户列表，表格组件为 MachTable"]) {
+    expect(route(root, task).pageDelivery?.tableComponent, task).toBe("MachTable");
+  }
+  for (const task of ["参考 MachTable 和 C_Table 的效果，生成用户列表", "生成列表，使用 C_Table，不用 MachTable"]) {
+    expect(route(root, task).pageDelivery?.tableComponent, task).toBe("C_Table");
+  }
+  for (const task of ["用 C_Table 和 MachTable 生成销售列表", "生成销售列表，使用 MachTable 和 C_Table"]) {
+    expect(route(root, task).status, task).toBe("gap");
+  }
+});
+
 test("RobotAdmin MCP 状态默认精简输出，完整回执和华新原入口仍可读取", () => {
   const robot = project("robot-admin");
   const runId = "robot-status-view";
@@ -176,8 +245,8 @@ test("RobotAdmin MCP 状态默认精简输出，完整回执和华新原入口�
   expect(cliSummary.status, cliSummary.stderr).toBe(0);
   expect(JSON.parse(cliSummary.stdout)).toEqual(compact.result.structuredContent);
   const [wl] = rpc(project("wl-jh"), [["tools/call", { name: "wls_status", arguments: {} }]]);
-  expect(wl.result.structuredContent.detail).toBeUndefined();
-  expect(wl.result.content).toHaveLength(2);
+  expect(wl.result.structuredContent.detail).toBe("summary");
+  expect(wl.result.content).toHaveLength(1);
 });
 
 test("工作区别名不得跨预设边界，同项目别名与正常子项目路由仍可用", () => {

@@ -144,6 +144,14 @@ describe("RobotAdmin delivery conventions", () => {
 });
 
 describe("profile-specific validation and fix", () => {
+  it("flags C_Table actions on the wrong prop but leaves local wrappers and config.actions alone", () => {
+    const root = project("robot-admin", vue(`<C_Table :actions="actions" />
+      <C_Table :config="{ actions }" /><OwnTable :actions="actions" />`));
+    expect(validate(root).issues).toEqual([expect.objectContaining({ rule: "ROBOT-TABLE-API", text: expect.stringContaining("config.actions") })]);
+    write(root, "src/views/table/index.vue", vue('<C_Table :actions="actions" />',
+      "import C_Table from './Custom.vue'\ndefineOptions({ name: 'LocalTable' })"));
+    expect(validate(root).issues).toEqual([]);
+  });
   it("finds missing component name and actual table defects without applying WL rules", () => {
     const root = project("robot-admin", vue(
       `<C_Table :row-key="() => 'same'" :config="{ pagination: { remote: true } }" /><MachTable row-selection="multiple" />`,
@@ -157,6 +165,48 @@ describe("profile-specific validation and fix", () => {
       "ROBOT-PAGE-NAME", "ROBOT-TABLE-ROW-KEY", "ROBOT-TABLE-REMOTE-PAGE", "ROBOT-TABLE-ROW-KEY",
     ]);
     expect(result.issues[0]).toMatchObject({ dir: "src/views/table/index.vue", line: 1 });
+  });
+
+  it("checks MachTable options and pagination event against the Vue adapter, including async and v-bind", () => {
+    const root = project("robot-admin", vue(`
+      <Grid v-bind="controls" @pagination-change="reload" />
+      <AsyncGrid :config="config" row-selection="multi" />
+      <C_Table :row-data="rows" :column-defs="columns" />
+      <Plugin />`, `
+      import Plugin, { MachTable as Grid, defineVueTableConfig } from '@agile-team/mach-table-vue'
+      import { AsyncMachTable as AsyncGrid } from '@agile-team/mach-table-vue/async'
+      const controls = defineVueTableConfig({ data: rows, columns, rowSelection: true, pagination: { remote: true } })
+      defineOptions({ name: 'BusinessTable' })
+    `));
+    const result = validate(root);
+    expect(result.summary.tables).toEqual({ MachTable: 2, C_Table: 1 });
+    expect(result.issues.map(issue => issue.rule)).toEqual(Array(10).fill("ROBOT-TABLE-API"));
+    expect(result.issues.map(issue => issue.line)).toEqual([2, 2, 2, 2, 2, 3, 3, 4, 4, 5]);
+    const messages = result.issues.map(issue => issue.text).join("\n");
+    for (const term of ["rowData", "columnDefs", "@pagination-changed", "event.page", "pagination.mode", "rowSelection", "默认导出插件"]) {
+      expect(messages).toContain(term);
+    }
+  });
+
+  it("separates project wrappers, runtime options, synchronous and async components", () => {
+    const root = project("robot-admin", vue(`
+      <MachTable :row-data="rows" :column-defs="columns" :pagination="{ mode: 'server', total }" @pagination-changed="handle" row-key="id" row-selection="multiple" />
+      <lazy-table v-bind="{ rowData, columnDefs, rowSelection: 'none' }" />
+      <C_Table row-key="" :row-data="rows" />
+      <local-grid :config="options" />
+      <MachTable :row-selection="selection" />`, `
+      import { MachTable } from '@agile-team/mach-table-vue'
+      import { AsyncMachTable as LazyTable } from '@agile-team/mach-table-vue/async'
+      import LocalGrid from './MachTableWrapper.vue'
+      defineOptions({ name: 'BusinessTable' })
+    `));
+    write(root, "src/types/components.d.ts", `export {}; declare module "vue" {
+      interface GlobalComponents { C_Table: typeof import('../Custom.vue')['default'] }
+    }`);
+    const result = validate(root);
+    expect(result.summary.tables).toEqual({ MachTable: 3 });
+    expect(result.summary.unresolvedTables).toMatchObject([{ line: 6, table: "MachTable" }]);
+    expect(result.issues.map(issue => issue.rule)).toEqual(["PROFILE_COVERAGE"]);
   });
 
   it("recognizes imported app registration and tracks table configuration from a separate module", () => {
@@ -427,7 +477,13 @@ describe("profile-specific validation and fix", () => {
     const source = vue(markup, `const quoted = '<BaseTable />'`);
     const robot = project("robot-admin", source);
     const wl = project("wl-jh", source);
-    for (const root of [robot, wl]) expect(cli(root, "fix", "src/views/table").status).toBe(0);
+    // Even with no mechanical changes, the Robot page still needs its component name.
+    const untouched = cli(robot, "fix", "src/views/table", "--json");
+    expect(untouched.status).toBe(1);
+    expect(JSON.parse(untouched.stdout)).toMatchObject({
+      repair: { fixedCount: 0 }, issues: [{ rule: "ROBOT-PAGE-NAME" }],
+    });
+    expect(cli(wl, "fix", "src/views/table").status).toBe(0);
     const file = "src/views/table/index.vue";
     const robotSource = fs.readFileSync(path.join(robot, file), "utf8");
     const wlSource = fs.readFileSync(path.join(wl, file), "utf8");

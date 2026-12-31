@@ -34,16 +34,22 @@ function snapshot(root, relative = "") {
 }
 afterEach(() => fixtures.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
 
-test("real default init writes one common gateway, bootstrap, configuration and ownership only", () => {
+test("default init writes one common gateway and Codex MCP, without claiming a missing local package is usable", () => {
   const root = fixture();
-  succeeded(run(root, "init"));
+  const init = run(root, "init");
+  succeeded(init);
+  expect(init.stdout).toContain("runtime-missing");
+  expect(init.stdout).toContain("请先在项目内安装");
   expect(snapshot(root).map((file) => file.relative).sort()).toEqual([
-    ".agents/skills/wl-skills-kit/SKILL.md", ".wl-skills/config.json", ".wl-skills/state/.gitignore", currentManifest, "AGENTS.md",
+    ".agents/skills/wl-skills-kit/SKILL.md", ".codex/config.toml", ".wl-skills/config.json", ".wl-skills/state/.gitignore", currentManifest, "AGENTS.md",
   ].sort());
   const config = JSON.parse(fs.readFileSync(path.join(root, ".wl-skills/config.json"), "utf8"));
   expect(config.integration).toBe("compact");
   expect(config.hosts).toEqual(["codex"]);
-  expect(config.mcp).toBe(false);
+  expect(config.mcp).toBeUndefined(); // effective default, not an explicit shared choice
+  const check = run(root, "check");
+  expect(check.status).toBe(1);
+  expect(check.stdout).toMatch(/MCP codex.*runtime-missing/);
   for (const rel of [".cursor", ".claude", ".cline", ".roo", ".kilo", ".kiro", ".windsurf", ".windsurfrules", ".github", ".wl-skills/skills", ".wl-skills/standards"]) {
     expect(fs.existsSync(path.join(root, rel)), rel).toBe(false);
   }
@@ -163,4 +169,35 @@ test("shared state ignore keeps foreign lines, is idempotent and survives packag
   expect(fs.readFileSync(path.join(root, relative), "utf8")).toBe(first);
   succeeded(run(root, "clean"));
   expect(fs.readFileSync(path.join(root, relative), "utf8")).toBe(first);
+});
+
+test("mixed teams reuse the short guide, update repairs a deleted guide and conflicting MCP switches write nothing", () => {
+  const root = fixture();
+  const hosts = "codex,copilot,zcode,gemini,cursor";
+  for (const flags of [["--mcp", "--no-mcp"], ["--mcp=false"], ["--no-mcp=true"], ["--mcp", "false"]]) {
+    expect(run(root, "init", "--hosts", hosts, ...flags).status).not.toBe(0);
+    expect(snapshot(root)).toEqual([]);
+  }
+  put(root, "package.json", JSON.stringify({name:"orders",wlSkills:{mcpHosts:["gemini"]}}));
+  put(root, "GEMINI.md", "team instruction\r\n");
+  succeeded(run(root, "init", "--hosts", hosts));
+  expect(snapshot(root).filter(f => f.relative.endsWith("/SKILL.md"))).toHaveLength(1);
+  expect(fs.existsSync(path.join(root, ".github/copilot-instructions.md"))).toBe(false);
+  expect(fs.existsSync(path.join(root, ".codex/config.toml"))).toBe(false);
+  expect(fs.existsSync(path.join(root, ".gemini/settings.json"))).toBe(true);
+  const guide = path.join(root,"AGENTS.md");
+  const expected = fs.readFileSync(guide,"utf8");
+  fs.unlinkSync(guide);
+  succeeded(run(root,"update"));
+  expect(fs.readFileSync(guide,"utf8")).toEqual(expected);
+  expect(fs.readFileSync(path.join(root,"GEMINI.md"),"utf8")).toEqual("team instruction\r\n");
+});
+
+test("an empty MCP scope adds no credentials template or host settings", () => {
+  const root = fixture();
+  put(root, "package.json", JSON.stringify({name:"orders",wlSkills:{mcpHosts:[]}}));
+  succeeded(run(root, "init", "--kit-profile", "wl-jh", "--hosts", "codex,gemini"));
+  for (const rel of [".gitignore", ".wl-skills/config/kit-sync.local.json", ".gemini", ".codex"]) {
+    expect(fs.existsSync(path.join(root, rel))).toBe(false);
+  }
 });

@@ -25,6 +25,17 @@
       "description": "模式注册表键（files/.wl-skills/skills/core/page-codegen/templates/patterns.json）"
     },
     "renderTrack": { "enum": ["codegen", "runtime"] },
+    "generator": {
+      "type": "object",
+      "required": ["profile", "revision"],
+      "properties": {
+        "profile": { "const": "wl-jh" },
+        "revision": { "enum": [1, 2, 3, 4, 5] }
+      },
+      "additionalProperties": false
+    },
+    "renderRevision": { "enum": [1, 2] },
+    "paginationComponent": { "enum": ["jh-pagination", "el-pagination"] },
     "page": { "type": "string", "minLength": 1, "description": "页面中文名（与 page-spec.page 同源）" },
     "pageId": { "type": "string", "description": "项目内稳定唯一页面标识（strict page-spec 必填）" },
     "menuPath": { "type": "string", "pattern": "\\S", "description": "已确认的模块与菜单路径；未知时省略，不从目录猜测" },
@@ -34,7 +45,7 @@
     "resourceName": { "type": "string", "description": "codegen 轨：资源名，用于推导 API 路径" },
     "treeResource": { "type": "string", "description": "tree-list：树资源名，推导 /{serviceShort}/{treeResource}/tree（或 apiConfig.tree 显式覆盖）" },
     "pageAbbr": { "type": "string", "description": "页面缩写，TABLE_CID 未显式给出时用于生成 cid 前缀" },
-    "tableCid": { "type": "string", "description": "AGGrid 表格 cid（缺省由 pageAbbr+时间戳生成；确定性渲染/测试场景建议显式提供）" },
+    "tableCid": { "type": "string", "description": "AGGrid 表格 cid。写入前固定，确保同一场景可以逐字复验。" },
     "queryColumns": {
       "enum": [4, 5, 6, 7, 8, 9],
       "description": "BaseQuery 每行查询字段列数（缺省 4；显式发射避免组件缺省行为差异导致查询区单列堆叠）"
@@ -95,7 +106,11 @@
         }
       }
     },
-    "subTables": { "type": "array", "description": "子表/多资源声明（与 page-spec.subTables 同源）" },
+    "subTables": {
+      "type": "array",
+      "description": "子表/多资源声明（与 page-spec.subTables 同源）",
+      "items": { "type": "object", "properties": { "linkage": { "$ref": "#/definitions/detailLinkage" } } }
+    },
     "features": { "type": "object", "description": "与 page-spec.features 同源（lookupFlows/listLifecycle/tabSwitch/responseMapping 等；record-form 必须含 responseMapping={main,details}）" },
     "requires": {
       "type": "object",
@@ -125,6 +140,18 @@
     "notes": { "type": "array", "items": { "type": "string" } }
   },
   "definitions": {
+    "detailLinkage": {
+      "type": "object",
+      "description": "wl-jh 主从表修订 4。按实际契约从主表行读 masterField，作为 detailParam 传给从表。",
+      "required": ["masterField", "detailParam"],
+      "additionalProperties": false,
+      "properties": {
+        "masterField": { "type": "string", "pattern": "^(?!__proto__$|constructor$|prototype$)[a-zA-Z_$][a-zA-Z0-9_$-]*$" },
+        "detailParam": { "type": "string", "pattern": "^(?!__proto__$|constructor$|prototype$)[a-zA-Z_$][a-zA-Z0-9_$-]*$" },
+        "method": { "enum": ["get", "post"] },
+        "trigger": { "enum": ["click", "dblclick"] }
+      }
+    },
     "queryItem": {
       "type": "object",
       "required": ["name", "label"],
@@ -139,7 +166,7 @@
           "items": {
             "type": "object",
             "required": ["label", "value"],
-            "properties": { "label": { "type": "string" }, "value": { "type": "string" } }
+            "properties": { "label": { "type": "string" }, "value": { "type": ["string", "number", "boolean"] } }
           }
         },
         "startName": { "type": "string", "description": "type=dateRange 时必填" },

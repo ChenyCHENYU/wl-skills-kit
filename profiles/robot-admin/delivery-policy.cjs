@@ -1,5 +1,7 @@
 "use strict";
 
+const { templateBindings, moduleId } = require("./template-bindings.cjs");
+
 const fs = require("node:fs");
 const path = require("node:path");
 const { assertProjectOwnership } = require("../../lib/project/target-scope.cjs");
@@ -68,19 +70,6 @@ function headerProblems(source, file) {
   if (fields.has("FilePath") && !validHeaderPath(fields.get("FilePath"), file)) problems.push("@FilePath 与当前文件不一致");
   if (!/^\s*\*?\s*Copyright\b.+$/imu.test(header)) problems.push("缺少 Copyright");
   return problems;
-}
-
-function moduleId(file, specifier) {
-  if (specifier.startsWith("@/")) return path.posix.join("src", specifier.slice(2)).replace(/\.[cm]?[jt]sx?$/u, "");
-  if (specifier.startsWith(".")) return path.posix.join(path.posix.dirname(file), specifier).replace(/\.[cm]?[jt]sx?$/u, "");
-  return specifier;
-}
-
-function declaredAutoImports(source) {
-  const globals = /^[ \t]*declare global\s*\{([\s\S]*?)^[ \t]*\}/mu.exec(source)?.[1];
-  if (!globals) return new Map();
-  const fields = /^\s*const\s+(\w+):\s*typeof import\(['"]([^'"]+)['"]\)(?:\.(\w+)|\[['"](\w+)['"]\])\s*;?$/gmu;
-  return new Map([...globals.matchAll(fields)].map(([, name, specifier, dot, index]) => [name, { source: moduleId(AUTO_IMPORTS, specifier), imported: dot || index }]));
 }
 
 function collisions(statement, declared, file) {
@@ -221,15 +210,20 @@ function checkScriptSyntax(scripts, issues) {
   }
 }
 
-function inspectAutoImports(scripts, declaredFrom, issues) {
+function declaredAutoImports(declaredFrom, read) {
+  const statements = declaredFrom && read?.(declaredFrom)?.programs.flatMap(program => program.body);
+  return templateBindings(statements || [], "global");
+}
+
+function inspectAutoImports(scripts, declaredFrom, issues, read) {
   if (!scripts.length) return null;
-  const declared = declaredFrom ? declaredAutoImports(fs.readFileSync(declaredFrom, "utf8")) : new Map();
+  const declared = declaredAutoImports(declaredFrom, read);
   const checked = scripts.filter(({ entry }) => availableEntry(entry));
   checkScriptSyntax(scripts, issues);
   if (declared.size) for (const { entry } of checked) issues.push(...autoImportIssues(entry, declared));
   const unchecked = scripts.length - checked.length;
   const evidence = [...(declaredFrom ? [AUTO_IMPORTS] : []), ...scripts.map(({ file }) => file)];
-  const missing = !declared.size ? `缺少可解析的 ${AUTO_IMPORTS} 项目自动导入声明。` : "";
+  const missing = ![...declared.values()].some(Boolean) ? `缺少可解析的 ${AUTO_IMPORTS} 项目自动导入声明。` : "";
   const pending = missing || (unchecked ? `${unchecked} 个选定脚本的语法或外部脚本待核验。` : "");
   return checkResult(CHECKS.autoImport, issues, `已对照项目实际声明核对 ${checked.length} 个选定脚本。`, evidence, pending);
 }
@@ -271,7 +265,7 @@ function inspectDeliveryPolicy({ root, scanPath, staged, candidates, read }) {
   scanNonVueImports(scripts, issues);
   const declaredFrom = scripts.length && localEvidence(root, AUTO_IMPORTS);
   const checks = [checkResult(CHECKS.header, issues, `已核对 ${files.length} 个选定源码文件头。`, [AGENTS, ...files]),
-    inspectAutoImports(scripts, declaredFrom, issues), inspectBusinessButtons(views, issues)].filter(Boolean);
+    inspectAutoImports(scripts, declaredFrom, issues, read), inspectBusinessButtons(views, issues)].filter(Boolean);
   return { issues, checkedFiles: [AGENTS, ...(declaredFrom ? [AUTO_IMPORTS] : []), ...files], checks };
 }
 

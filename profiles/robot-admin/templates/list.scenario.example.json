@@ -1,7 +1,7 @@
 {
   "kind": "wl-scenario",
   "schemaVersion": 1,
-  "generator": { "profile": "robot-admin", "revision": 3 },
+  "generator": { "profile": "robot-admin", "revision": 4 },
   "pattern": "list",
   "renderTrack": "codegen",
   "page": "业务档案",

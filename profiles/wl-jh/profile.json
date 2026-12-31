@@ -60,7 +60,19 @@
     },
     {
       "revision": 2,
-      "module": "templates/scenario-compiler-v2.cjs"
+      "module": "templates/scenario-compiler-pinned.cjs"
+    },
+    {
+      "revision": 3,
+      "module": "templates/scenario-compiler-pinned.cjs"
+    },
+    {
+      "revision": 4,
+      "module": "templates/scenario-compiler-pinned.cjs"
+    },
+    {
+      "revision": 5,
+      "module": "templates/scenario-compiler-pinned.cjs"
     }
   ]
 }

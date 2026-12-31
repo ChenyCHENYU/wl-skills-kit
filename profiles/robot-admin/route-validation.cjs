@@ -179,6 +179,23 @@ function localFixtureFile(root) {
   return file;
 }
 
+// Planning only needs the selected view's URLs, not a validation of every page.
+function viewRoutes(root, target) {
+  const relative = path.relative(root, path.resolve(root, target)).split(path.sep).join("/");
+  if (!relative.startsWith("src/views/")) return [];
+  const view = relative.replace(/\/(?:data\.ts|index\.scss)$/u, "/index.vue");
+  const file = localFixtureFile(root);
+  if (!file) return [];
+  const fixture = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!Array.isArray(fixture?.data)) return [];
+  const context = { records: [], issues: [] };
+  collectRoutes(fixture.data, "", "data", context);
+  return context.records.filter(({ node }) => {
+    const name = componentName(node.component);
+    return name && (`src/views/${name}.vue` === view || `src/views/${name}` === `${view}/index`);
+  }).map(record => record.path);
+}
+
 function missingFixture(root, scanPath, staged, checkedFiles) {
   if (staged?.has(FIXTURE)) return {
     issues: [], checkedFiles: [], checks: [], notices: ["本次移除了本地模拟路由样本，需重新确认登录后的菜单来源与标签页切换。"],
@@ -204,4 +221,4 @@ function inspectRoutes({ root, scanPath = "src/views", staged }) {
   }
 }
 
-module.exports = { inspectRoutes, FIXTURE, RULES };
+module.exports = { inspectRoutes, viewRoutes, FIXTURE, RULES };

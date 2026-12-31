@@ -8,6 +8,9 @@ const { spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { parseJsonc } = require("../support/shared-jsonc.cjs");
+const { mcpDefinition } = require("../support/mcp-config.cjs");
+const { inspectEntry } = require("../support/mcp-config-format.cjs");
+const codexPath = ".codex/config.toml";
 const root = require("../support/workspace-root.cjs");
 const names = ["design", "kit", "ui", "bd", "test"];
 const bins = { design: "wl-skills-design.js", kit: "wl-skills.js", ui: "wl-ui.js", bd: "wl-skills-bd.js", test: "wl-skills-test.js" };
@@ -53,6 +56,7 @@ function fixture({ emptyRouters = false } = {}) {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "wl-conformance-"));
   const sentinels = {
     "AGENTS.md": "# Project agents  \r\n\r\n\r\nUser decisions stay here.\r\n \t\r\n\r\n\r\n",
+    [codexPath]: '# Personal configuration\n[mcp_servers.team]\ncommand = "team-server"\n',
     "CLAUDE.md": "# Project claude\n\n\nUser decisions stay here.\n\n  ",
     ".github/copilot-instructions.md": "# Project Copilot  \n\n\n",
     ".github/skills/_registry.md": "# Project capability registry\n",
@@ -107,6 +111,18 @@ function assertSentinels(project, sentinels) {
   }
 }
 
+function codexBlock(project, name) {
+  const def = mcpDefinition("@agile-team/wl-skills-" + name);
+  if (!def) return null;
+  const text = fs.readFileSync(path.join(project, codexPath), "utf8");
+  const current = inspectEntry(text, { path: codexPath, format: "toml", serverKey: def.serverKey, serverPath: ["mcp_servers", def.serverKey] });
+  if (["kit", "ui", "bd", "test"].includes(name)) {
+    assert.equal(current.value?.env?.WL_PROJECT_ROOT, fs.realpathSync(project), name + " MCP root");
+    assert.deepEqual(current.value.args, [path.join(fs.realpathSync(project), "node_modules", def.packageName, def.entry)]);
+  }
+  return current.range?.raw ?? null;
+}
+
 function snapshot(project, name) {
   const statePath = path.join(project, states[name]);
   assert.ok(fs.existsSync(statePath), `${name} installation state missing: ${states[name]}`);
@@ -120,15 +136,16 @@ function snapshot(project, name) {
   assert.ok(paths.includes(gateway), `${name} native gateway missing from its ownership manifest`);
   const all = tree(project);
   const owned = {};
-  for (const relative of paths) if (!sharedPaths.has(relative) && all[relative]) owned[relative] = all[relative];
+  for (const relative of paths) if (relative !== codexPath && !sharedPaths.has(relative) && all[relative]) owned[relative] = all[relative];
   const agents = fs.readFileSync(path.join(project, "AGENTS.md"), "utf8");
   const contribution = block(agents, name);
   assert.ok(contribution, `${name} AGENTS contribution missing`);
-  return { owned, contribution, state: fs.readFileSync(statePath, "utf8") };
+  return { owned, contribution, mcp: codexBlock(project, name), state: fs.readFileSync(statePath, "utf8") };
 }
 
 function assertSnapshot(project, name, previous) {
   const current = tree(project);
+  assert.equal(codexBlock(project, name), previous.mcp, name + " MCP contribution changed");
   for (const [relative, hash] of Object.entries(previous.owned)) assert.equal(current[relative], hash, `${name} lost/changed ${relative}`);
   assert.equal(block(fs.readFileSync(path.join(project, "AGENTS.md"), "utf8"), name), previous.contribution, `${name} route contribution changed`);
   assert.equal(fs.readFileSync(path.join(project, states[name]), "utf8"), previous.state, `${name} state was changed by another package`);
@@ -168,6 +185,7 @@ function exercise(order, options) {
       assertOtherPackages(project, installed);
     }
     assertEmptyRouters(project, options);
+    assert.equal(fs.readFileSync(path.join(project, codexPath), "utf8"), sentinels[codexPath], "clean restores exact user TOML");
   } finally {
     if (process.env.WL_KEEP_FIXTURES !== "1") fs.rmSync(project, { recursive: true, force: true });
   }
@@ -188,6 +206,7 @@ for (const left of names) for (const right of names) if (left !== right) add([le
 function permutations(items) {
   return items.length === 0 ? [[]] : items.flatMap((item) => permutations(items.filter((other) => other !== item)).map((tail) => [item, ...tail]));
 }
+for (const order of permutations(["kit", "ui", "bd"])) add(order, "default MCP lifecycle");
 if (process.env.WL_FULL_MATRIX === "1") for (const order of permutations(names)) add(order, "five-package lifecycle");
 
 for (const name of names) {

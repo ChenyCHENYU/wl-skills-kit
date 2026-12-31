@@ -46,7 +46,7 @@ function walkFiles(dir, baseDir, files) {
 }
 
 function findPageDirs(root, scanRel) {
-  const scanDir = safeResolve(root, scanRel || "src/views");
+  const scanDir = safeResolve(root, scanRel || require("../../lib/project/kit-options.cjs").defaultPageRoot(root));
   const files = walkFiles(scanDir, root);
   const dirs = new Map();
   for (const rel of files) {
@@ -92,7 +92,7 @@ function formatPagesTable(pages) {
 
 async function handleCodeScan(args) {
   const root = getProjectRoot();
-  const scanPath = args && args.path ? args.path : "src/views";
+  const scanPath = args && args.path ? args.path : require("../../lib/project/kit-options.cjs").defaultPageRoot(root);
   const pages = findPageDirs(root, scanPath);
   const missingData = pages.filter((p) => !p.hasDataTs).length;
   const missingScss = pages.filter((p) => !p.hasIndexScss).length;
@@ -217,7 +217,7 @@ async function handleValidatePage(args = {}) {
     ({ offset } = snapshot);
   } else {
     offset = checkedInteger(args.offset, 0, 0, Number.MAX_SAFE_INTEGER, "offset");
-    result = await runValidationCli(root, args.path || "src/views", args.typecheck === true, args.runId, args.pageVerifier);
+    result = await runValidationCli(root, args.path || require("../../lib/project/kit-options.cjs").defaultPageRoot(root), args.typecheck === true, args.runId, args.pageVerifier);
     const value = { result, snapshotAt: new Date().toISOString() };
     snapshot = { ...validationPages.put(cursorScope, value), value };
   }
@@ -313,7 +313,7 @@ function routeIncludesPage(routeContent, pageDir) {
 
 async function handleRouteCheck(args) {
   const root = getProjectRoot();
-  const scanPath = args && args.path ? args.path : "src/views";
+  const scanPath = args && args.path ? args.path : require("../../lib/project/kit-options.cjs").defaultPageRoot(root);
   const routeFile = findRouteFile(root, args && args.routeFile);
   if (!routeFile) {
     return "⚠️ 未找到路由文件，默认检查路径：vite/plugins/shared/pages.ts / src/router/pages.ts / src/router/routes.ts / src/router/index.ts";

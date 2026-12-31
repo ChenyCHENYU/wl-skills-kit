@@ -44,6 +44,7 @@ export const detailColumns = defineColumns([
   }
 ] satisfies TableColumnDesc<DetailRow>[]);
 
+/** 为当前页面分别维护主表选择和明细查询。 */
 export function createPage() {
   const masterTableRef = ref();
   const detailTableRef = ref();

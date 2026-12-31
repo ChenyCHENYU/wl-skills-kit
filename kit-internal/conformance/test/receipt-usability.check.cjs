@@ -36,7 +36,7 @@ test("preview, blocked and continuation responses without a journal do not fabri
   }
 });
 
-test("Qoder uses its documented native skill root while Trae remains explicit rule guidance", () => {
+test("targeted hosts install only the documented native or shared skill root", () => {
   for (const key of ["kit", "ui", "bd", "test", "design"]) {
     const name = `@agile-team/wl-skills-${key}`;
     const profile = hosts.resolveHostProfile("qoder-cli", name);
@@ -44,7 +44,15 @@ test("Qoder uses its documented native skill root while Trae remains explicit ru
     assert.deepEqual(profile.gatewayPaths, [`.qoder/skills/wl-skills-${key}/SKILL.md`]);
     assert.equal(profile.discoveryMode, "native-skills");
     assert.deepEqual(hosts.gatewayInstallPaths(name, policy.resolveIntegration({ hosts: "qoder-ide" })), profile.gatewayPaths);
-    assert.equal(hosts.resolveHostProfile("trae", name).discoveryMode, "rule-guidance");
+    for (const [host, root] of [["trae", ".agents"], ["workbuddy", ".codebuddy"], ["generic", ".agents"]]) {
+      const selection = policy.resolveIntegration({ hosts: host });
+      assert.deepEqual(selection.entryFiles, ["AGENTS.md"]);
+      assert.deepEqual(hosts.gatewayInstallPaths(name, selection), [`${root}/skills/wl-skills-${key}/SKILL.md`]);
+    }
+    assert.equal(hosts.resolveHostProfile("trae", name).discoveryMode, "native-skills");
+    const mixed = policy.resolveIntegration({ hosts: "codex,trae,gemini,generic,workbuddy" });
+    assert.deepEqual(mixed.gatewayRoots, [".agents/skills", ".codebuddy/skills"]);
+    assert.deepEqual(mixed.entryFiles, ["AGENTS.md"]);
   }
 });
 

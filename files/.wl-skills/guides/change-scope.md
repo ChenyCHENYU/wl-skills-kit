@@ -2,9 +2,15 @@
 
 仅在批量页面改动或菜单排序任务启用，复用 `task → validate/MCP → status` 的同一 runId。普通单页任务不增加这些检查。静态扫描不能证明页面行为，组件引用不代表独立页面已覆盖。
 
+批量范围与实际校验使用同一工程边界。扫描目录中另有独立工程时，`separateProjects` 列出需要从各自根目录处理的路径。子工程的修改不会使外层页面的单独验收失效。原计划页面后来拆成子工程时，请按新的归属重新规划。
+
 ## 批量页面
 
-先运行 `wl-skills task "统一给工位页面增加查询反馈" --json --run-id <id>`。`changeScope.baseline.pages` 列出 `src/views`、`src/pages` 中含 `index.vue` 的候选，包括独立页面与可能的组件；候选是文件系统事实，不是业务范围结论。公开返回最多200页与总数，完整清单/哈希保存在本地 `recordPath`；遍历上限4000文件，单文件2MiB、取证总量32MiB，超过预算或遇到未跟随链接会明确提示证据不完整。
+先运行 `wl-skills task "统一给工位页面增加查询反馈" --target src/views/station --json --run-id <id>`，将目标替换为实际业务目录。用 `--target .` 查看全项目候选。完整清单和文件哈希保存在本地 `recordPath`，`--detail summary` 最多展示 10 条选中记录，常规输出最多展示 200 条。遍历上限为 4000 个文件，单文件 2 MiB、总计 32 MiB，遇到超限或符号链接会提示证据不完整。
+
+- `baseline.pages` 保留 `src/views`、`src/pages`、`pages` 及 WL 预设自定义 `page.root` 下的 `index.vue` 候选。核对 `affectedPages` 时也要看共享组件之外的独立页面。
+- WL 预设会把证据充分的 `页面/components/子项/index.vue` 列入 `linkedComponents`，随所属页面验收。该项须由父页直接导入，有组件输入或事件声明，且未发现页面声明或路由证据。可查看 `owner` 和 `importedBy` 核对归属。修改子组件后需要重新验证父页行为。
+- 直接指定子项、在 `--page-scope` 中声明子项、识别到路由或证据不足时，子项仍单独核对。路由或引用关系变化时会重新判定。自建注册机制请按实际情况显式声明。RobotAdmin 沿用项目清单，不推断 WL 子组件归属。
 
 按需求、页面注册/路由与独立页实现核对候选，创建项目内 JSON，再用同 runId 重新 task：
 
@@ -28,7 +34,7 @@ wl-skills validate src/views --run-id <id> --json
 wl-skills status --run-id <id> --json
 ```
 
-`batch-page-inventory` 检查范围、功能预期和未声明/排除页面的实际修改。默认 `src/views`、`src/pages` 扫描根内每个候选都必须归入影响页或提供排除理由；未分类候选会列出并保持待检查，不能仅因 JSON 存在就通过。大项目可在清单中显式声明 `scanRoots:["src/views/selected-domain"]` 并在 `basis` 说明需求范围；工具不会从已声明的 affectedPages 反推候选全集。完整基线仍保留根外候选，避免隐藏独立页。工具不声称自动识别全部业务关联。
+`batch-page-inventory` 检查范围、功能预期和未声明或排除页面的实际修改。扫描根内除已归属的组件外，每个候选都要归入影响页或提供排除理由。未分类候选会列出并保持待检查。大项目可在清单中声明 `scanRoots:["src/views/selected-domain"]` 并在 `basis` 说明需求范围。工具不会从 affectedPages 反推候选全集，完整基线仍保留根外候选。
 
 缩小扫描根时，清单也会核对任务明确提到的页面路径、唯一的静态页面名称/编号、静态路由，以及根外页面对指定或已修改共享文件的直接导入。发现这种可核对的根外关联时，扩大扫描根并纳入该页，或在 `excludedPages` 说明经确认的排除依据。动态路由、间接依赖、自动组件注册和业务语义仍按项目实际补充核对。
 

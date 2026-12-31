@@ -14,12 +14,12 @@
 import { proxyRefs, ref, type Ref } from "vue";
 import type CFormModal from "@/components/local/c_formModal/index.vue";
 import type { BaseFormItemDesc } from "@jhlc/common-core/src/components/form/common/type";
-import type {
-  BaseQueryItemDesc,
-  TableColumnDesc,
-  ActionButtonDesc
+import {
+  BusLogicDataType,
+  type BaseQueryItemDesc,
+  type TableColumnDesc,
+  type ActionButtonDesc
 } from "@/types/page";
-import { BusLogicDataType } from "@/types/page";
 import { postAction, deleteAction } from "@jhlc/common-core/src/api/action";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { defineColumns, renderOps } from "@agile-team/wl-skills-ui/runtime";
@@ -67,9 +67,10 @@ export const modalConfig = {
       logicType: BusLogicDataType.dict,
       logicValue: "[字典code]"
     }
-  ] satisfies BaseFormItemDesc<any>[]
+  ] satisfies BaseFormItemDesc<Row>[]
 };
 
+/** 为当前列表创建独立的查询、分页和表单操作。 */
 export function createPage(
   modalRef: Ref<InstanceType<typeof CFormModal> | undefined>
 ) {

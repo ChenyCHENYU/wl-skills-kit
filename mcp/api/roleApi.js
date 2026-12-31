@@ -30,30 +30,6 @@ function saveRole(body, config) {
  * 查询全量可授权菜单（用于角色分配菜单）
  * GET /system/menu/get/subMenu?size=999
  */
-function menuNodes(tree) {
-  if (Array.isArray(tree)) return tree
-  const value = Object(tree)
-  return value.records || value.list || value.children || []
-}
-
-function childMenus(node) {
-  const value = Object(node)
-  return value.children || value.childList || value.childrenList || []
-}
-
-function flattenMenuTree(tree, result = []) {
-  const nodes = menuNodes(tree)
-  for (const node of nodes) {
-    const record = { ...node }
-    delete record.children
-    delete record.childList
-    delete record.childrenList
-    result.push(record)
-    flattenMenuTree(childMenus(node), result)
-  }
-  return result
-}
-
 async function queryAssignableMenus(config, domainId) {
   const primary = await wlsFetch('/system/menu/get/subMenu?size=999', {}, config)
   if (primary.ok || !domainId) return { ...primary, source: 'assignable-menu-api', fallbackUsed: false }
@@ -68,7 +44,18 @@ async function queryAssignableMenus(config, domainId) {
       primaryFailure: { code: primary.code, error: primary.error },
     }
   }
-  const records = flattenMenuTree(fallback.data)
+  let records
+  try {
+    records = require('../menu/menu-support').checkedMenus(fallback.data).map(node => {
+      const item = { ...node }
+      delete item.children
+      delete item.childList
+      delete item.childrenList
+      return item
+    })
+  } catch (error) {
+    return { ok: false, error: error.message, source: 'domain-menu-tree', fallbackUsed: true }
+  }
   return {
     ...fallback,
     data: { page: { records, total: records.length, current: 1, pages: 1 } },

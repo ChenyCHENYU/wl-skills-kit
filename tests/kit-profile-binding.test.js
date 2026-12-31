@@ -103,9 +103,11 @@ test("preview and expanded installation use one Robot binding and retain project
   const robotCopy = ".wl-skills/profiles/robot-admin/standards/frontend.md";
   const robotExample = ".wl-skills/profiles/robot-admin/templates/list.scenario.example.json";
   expect(fs.existsSync(path.join(root, robotCopy))).toBe(true);
-  expect(JSON.parse(fs.readFileSync(path.join(root, robotExample), "utf8"))).toMatchObject({ generator: { profile: "robot-admin", revision: 3 } });
+  expect(JSON.parse(fs.readFileSync(path.join(root, robotExample), "utf8"))).toMatchObject({ generator: { profile: "robot-admin", revision: 4 } });
   const switchResult = run(root, "update", "--kit-profile", "wl-jh");
   expect(switchResult.status, switchResult.stderr || switchResult.stdout).toBe(0);
+  expect(switchResult.stdout).not.toContain("@robot-admin/git-standards");
+  expect(switchResult.stdout).toContain("wl-skills config show");
   expect(fs.existsSync(path.join(root, robotCopy))).toBe(false);
   expect(fs.existsSync(path.join(root, robotExample))).toBe(false);
   expect(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("# Team rules");
@@ -437,6 +439,13 @@ test("approved baseline uses the same thin record fallback as the working projec
   git(root, "add", "--", ".");
   git(root, "-c", "user.name=Kit Fixture", "-c", "user.email=kit@example.test", "commit", "-qm", "capture legacy profile");
   const base = git(root, "rev-parse", "HEAD");
+  const bind = options => write(root, "package.json", JSON.stringify({ dependencies: { vue: "3" }, wlSkills: { kit: { profile: "wl-jh", options } } }));
+  bind({ page: { root: "src/feature" } });
+  expect(() => resolveProfileForValidation(root, { base })).toThrow(/components/);
+  bind({ validation: { mockPolicy: "required" } });
+  expect(resolveProfileForValidation(root, { base }).approvedCommit).toBe(base);
+  write(root, ".wl-skills-validate.json", '{"excludePagePaths":["src/views"]}');
+  expect(() => resolveProfileForValidation(root, { base })).toThrow(/excludePagePaths/);
   writeProfile(root, "robot-admin");
   expect(resolveProfileForValidation(root, { base })).toMatchObject({ id: "wl-jh", source: "approved-baseline", approvedCommit: base,
     baselineConflict: { active: "robot-admin", approved: "wl-jh" } });

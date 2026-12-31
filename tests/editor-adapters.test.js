@@ -27,6 +27,18 @@ describe("Kilo Code 原生适配", () => {
   const configs = new Map(buildEditorConfigs(FILES, entryBody));
   const skills = canonicalSkills(FILES);
 
+  it("describes only the installed preset to a host before skill selection", () => {
+    const { taskGateway } = require("../lib/task-gateway.js");
+    for (const id of ["wl-jh", "robot-admin", "common"]) {
+      const text = taskGateway(id);
+      const description = text.match(/^description: (.*)$/mu)[1];
+      expect(description.length).toBeLessThanOrEqual(250);
+      expect(description.includes("批量创建菜单")).toBe(id === "wl-jh");
+      expect(description.includes("普通只读列表")).toBe(id === "robot-admin");
+      expect(text).toContain("只问怎么预览时不执行预览");
+    }
+  });
+
   it("provides one owned Codex gateway without copying all skills", () => {
     const native = [...configs.keys()].filter((key) => key.startsWith(".agents/skills/"));
     expect(native).toEqual([".agents/skills/wl-skills-kit/SKILL.md"]);
@@ -36,7 +48,7 @@ describe("Kilo Code 原生适配", () => {
     expect(gateway).not.toContain("## Pre-flight");
   });
 
-  it("ships the same project-local CLI and connected MCP guidance in both native entries", () => {
+  it("keeps project-local CLI and connected MCP details in the skill referenced by the short project guide", () => {
     const { taskEntryGuidance } = require(path.join(ROOT, "lib/task-gateway.js"));
     const guidance = taskEntryGuidance();
     expect(guidance).toContain("node node_modules/@agile-team/wl-skills-kit/bin/wl-skills.js task");
@@ -47,7 +59,9 @@ describe("Kilo Code 原生适配", () => {
     expect(guidance).toContain("两个入口均不可用时，直接说明当前未执行");
     expect(guidance).toContain("传给 `task` 的是用户原始任务");
     expect(guidance).toMatch(/MCP 被宿主审批拦截时[^\n]+当前未执行和审批状态/);
-    expect(configs.get("AGENTS.md")).toContain(guidance);
+    expect(configs.get("AGENTS.md")).toContain(".agents/skills/wl-skills-kit/SKILL.md");
+    expect(configs.get("AGENTS.md")).not.toContain(guidance);
+    expect(Buffer.byteLength(configs.get("AGENTS.md"))).toBeLessThan(620);
     expect(configs.get(".agents/skills/wl-skills-kit/SKILL.md")).toContain(guidance);
   });
 

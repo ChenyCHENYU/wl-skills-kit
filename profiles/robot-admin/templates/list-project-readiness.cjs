@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("node:path");
+const { templateBindings, matchesTemplateBinding, templateSources } = require("../template-bindings.cjs");
 const { parseProgram, unwrapExpression } = require("../../../lib/adapters/vue-source.cjs");
 const { inspectListContract } = require("./list-api-types.cjs");
 
@@ -148,6 +149,21 @@ function forwardsPageOption(value, property, pagination, bindings, seen = new Se
   return false;
 }
 
+// Only flag proven drops. Renamed filters, spread objects and conversions
+// belong to the project's own adapter and need an actual exchange to confirm.
+function checkSubmittedFilters(observed, options, bindings, query) {
+  if (!query?.length) return;
+  const params = requestOption(options, "params");
+  if (params?.type !== "ObjectExpression") return;
+  const keys = params.properties.map(staticPropertyName);
+  const known = new Set(["page", "pageSize", ...query.map(item => item.name)]);
+  if (!keys.every(key => known.has(key))) return;
+  for (const { name } of query) {
+    const value = resolveAlias(requestOption(params, name), bindings);
+    if (!value || ["StringLiteral", "NumericLiteral", "BooleanLiteral", "NullLiteral"].includes(value.type)) observed.add("filter:" + name);
+  }
+}
+
 function recordReadOptions(observed, node, contract, bindings) {
   const options = resolveAlias(node.arguments[1], bindings);
   const signalValue = resolveAlias(requestOption(options, "signal"), bindings);
@@ -286,6 +302,9 @@ function uncheckedRequest(node, kind, nested, imports, { mapped }) {
 function observeRead({ observed, node, contract, bindings, returns }) {
   observed.add("read");
   const compatible = recordReadOptions(observed, node, contract, bindings);
+  if (compatible && returns.values.has(node)) {
+    checkSubmittedFilters(observed, resolveAlias(node.arguments[1], bindings), bindings, contract.query);
+  }
   if (returns.values.has(node)) observed.add(compatible ? "returned-compatible" : "returned-incomplete");
   else if (returns.mapped.size) observed.add("returned-incomplete");
 }
@@ -323,15 +342,18 @@ function checkRequestEvidence(observed, exported) {
   return null;
 }
 
-function checkListFunction(node, body, exported, responsePaths) {
+function checkListFunction(node, body, exported, scenario) {
   const [params, cancellation] = node.params;
-  const contract = { pagination: paginationContract(params), signal: signalName(cancellation), responsePaths };
+  const contract = { pagination: paginationContract(params), signal: signalName(cancellation), responsePaths: scenario.robotApi,
+    query: scenario.pattern === "list-detail" ? scenario.query : null };
   if (!contract.pagination || !contract.signal) return `${exported} 须接收分页参数和第二个 AbortSignal 参数`;
   const imports = requestCoreImports(body);
   if (node.params.some(parameter => [...imports.keys()].some(name => hasIdentifier(parameter, name)))) {
     return `${exported} 的参数遮蔽了 request-core 导入，无法核实实际接口调用`;
   }
-  return checkRequestEvidence(observedRequests(node, body, imports, contract), exported);
+  const observed = observedRequests(node, body, imports, contract);
+  const filter = [...observed].find(key => key.startsWith("filter:"));
+  return checkRequestEvidence(observed, exported) || (filter ? `${exported} 的 GET params 遗漏或写死了筛选字段 ${filter.slice(7)}，请核对已提交的查询条件` : null);
 }
 
 function checkRequestComposable(node) {
@@ -355,36 +377,57 @@ function inspectExport(source, filename, exported, options = {}) {
   const target = localExport(body, exported);
   if (!FUNCTION_TYPES.has(target?.type)) return `未能在 ${filename} 核实实际定义并导出的函数 ${exported}`;
   if (!options.scenario) return checkRequestComposable(target);
-  const requestError = checkListFunction(target, body, exported, options.scenario.robotApi);
+  const requestError = checkListFunction(target, body, exported, options.scenario);
   return requestError || inspectListContract(parser, body, target, filename, options.scenario, options.readSource);
 }
 
-function declaredGlobalNames(program) {
-  return program.body.filter(node => node.type === "TSModuleDeclaration" && node.global)
-    .flatMap(node => node.body?.body || [])
-    .map(node => node.declaration || node)
-    .filter(node => node.type === "VariableDeclaration")
-    .flatMap(node => node.declarations.map(declaration => declaration.id.name));
+// 窄构建可能只生成 C_ 组件。只读取项目明确启用的 Naive UI 类型，不加载项目脚本。
+function hasNaiveDependency(pkg) {
+  return Boolean(pkg?.dependencies?.["naive-ui"] || pkg?.devDependencies?.["naive-ui"]);
 }
 
-function declaredComponentNames(program) {
-  return program.body.filter(node => node.type === "TSModuleDeclaration" && node.id.value === "vue")
-    .flatMap(node => node.body?.body || [])
-    .map(node => node.declaration || node)
-    .filter(node => node.type === "TSInterfaceDeclaration" && node.id.name === "GlobalComponents")
-    .flatMap(node => node.body.body.filter(item => item.type === "TSPropertySignature" && !item.computed)
-      .map(item => item.key.name || item.key.value));
+function naiveGlobalComponents(parser, { projectRoot, readSource }) {
+  if (!projectRoot || !readSource) return null;
+  const entry = readSource("src/types/naive-ui.d.ts");
+  if (!entry) return null;
+  const { readFileSync, statSync } = require("node:fs");
+  const { createRequire } = require("node:module");
+  try {
+    const enabled = parseProgram(parser, entry, "ts").body.some(node => node.type === "ImportDeclaration"
+      && node.source.value === "naive-ui/volar" && node.specifiers.length === 0);
+    if (!enabled) return null;
+    const pkg = JSON.parse(readSource("package.json"));
+    if (!hasNaiveDependency(pkg)) return null;
+    const file = createRequire(path.join(projectRoot, "package.json")).resolve("naive-ui/volar.d.ts");
+    if (statSync(file).size > 256 * 1024) return null;
+    return templateBindings(parseProgram(parser, readFileSync(file, "utf8"), "ts").body, "components");
+  } catch { return null; }
 }
 
-function inspectTemplateBindings(source, filename, scope, names) {
+function supplementNaiveBindings(declared, names, parser, options) {
+  const needed = names.filter(name => name.startsWith("N") && !declared.has(name));
+  if (!needed.length) return;
+  const official = naiveGlobalComponents(parser, options);
+  for (const name of needed) {
+    if (official?.has(name)) declared.set(name, official.get(name));
+  }
+}
+
+function inspectTemplateBindings(source, filename, scope, names, options = {}) {
   let parser;
   try { parser = require("@babel/parser"); } catch { return "缺少 @babel/parser，无法核实 RobotAdmin 的模板声明"; }
   let program;
   try { program = parseProgram(parser, source, "ts"); }
   catch { return `无法读取 ${filename} 的类型声明，请运行 bun run typecheck 重新生成`; }
-  const declared = new Set(scope === "global" ? declaredGlobalNames(program) : declaredComponentNames(program));
+  const declared = templateBindings(program.body, scope);
+  if (scope === "components") supplementNaiveBindings(declared, names, parser, options);
   const missing = names.filter(name => !declared.has(name));
-  return missing.length ? `${filename} 缺少 ${missing.join("、")}，请核对 RobotAdmin 自动导入配置并运行 bun run typecheck` : null;
+  if (missing.length) return `${filename} 缺少 ${missing.join("、")}，请核对 RobotAdmin 自动导入配置并运行 bun run typecheck`;
+  const mismatch = names.find(name => !matchesTemplateBinding(name, declared.get(name)));
+  if (!mismatch) return null;
+  const actual = declared.get(mismatch);
+  const reason = actual ? `绑定了 ${actual.source} 的 ${actual.imported}` : "的来源或导出无法确认";
+  return `${filename} 中 ${mismatch} ${reason}。此模板需要 ${templateSources(mismatch)[0]} 的同名导出。请核实项目声明或按自有组件手动实现。`;
 }
 
 module.exports = { inspectExport, inspectTemplateBindings };

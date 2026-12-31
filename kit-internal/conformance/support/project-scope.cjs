@@ -225,4 +225,4 @@ function excludedDecision(scope) {
     selectionEvidence: "project-scope-before-intent", hostDiscovery: "unverified", contentLoaded: "unverified", unverified: ["host-discovery", "model-read-canonical-files"] };
 }
 
-module.exports = { CONFIG, MANIFESTS, resolveScope, excludedDecision };
+module.exports = { CONFIG, MANIFESTS, resolveScope, excludedDecision, boundary, nearestRoot };

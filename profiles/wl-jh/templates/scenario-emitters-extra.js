@@ -1,5 +1,7 @@
 "use strict";
 
+const { emitBaseQuery, emitPager, listBindings, paginationImport } = require("./pagination.cjs");
+
 const { CODEGEN_RENDER_REVISION } = require("../../../lib/scenario-template");
 
 /**
@@ -26,6 +28,7 @@ function pascal(value) {
 // ─── tree-list（TPL-TREE-LIST.md 对齐） ───────────────────────────────────
 
 function buildTreeClassBlock(doc, helpers) {
+  if (doc.generator?.revision === 3) return helpers.emitClassBlock(doc);
   const revised = doc.renderRevision === CODEGEN_RENDER_REVISION;
   return helpers
     .emitClassBlock(doc)
@@ -57,6 +60,31 @@ function buildTreeClassBlock(doc, helpers) {
     );
 }
 
+function treeDataBindings(doc) {
+  if (doc.generator?.revision === 3) return [
+    "export function usePageTree(queryParam: any, search: () => Promise<void>) {",
+    "  const treeData = ref<any[]>([]);",
+    "  async function loadTree() {",
+    "    const res = await getAction(API_CONFIG.tree);",
+    "    treeData.value = res.result || res.data || res;",
+    "  }",
+    "  function handleNodeClick(data: any) {",
+    "    queryParam.value.treeId = data.id;",
+    "    return search();",
+    "  }",
+    "  return { treeData, loadTree, handleNodeClick };",
+    "}",
+  ].join("\n");
+  return [
+    "const treeData = ref<any[]>([]);",
+    "let currentNodeId: string | undefined;",
+    "export async function loadTree() {",
+    "  const res = await getAction(API_CONFIG.tree);",
+    "  treeData.value = res.result || res.data || res;",
+    "}",
+  ].join("\n\n");
+}
+
 function emitTreeList(doc, ctx, helpers) {
   const form = (doc.formSections || []).some((s) => (s.fields || []).length > 0);
   const classBlock = buildTreeClassBlock(doc, helpers);
@@ -73,14 +101,7 @@ function emitTreeList(doc, ctx, helpers) {
     doc.renderRevision === CODEGEN_RENDER_REVISION ? helpers.emitOptBlock(doc) : "",
     form ? helpers.emitModalConfig(doc) : "",
     "// ===== 树形数据 =====",
-    "const treeData = ref<any[]>([]);",
-    "let currentNodeId: string | undefined;",
-    "",
-    "export async function loadTree() {",
-    "  const res = await getAction(API_CONFIG.tree);",
-    "  treeData.value = res.result || res.data || res;",
-    "}",
-    "",
+    treeDataBindings(doc),
     classBlock,
   ]
     .filter(Boolean)
@@ -93,6 +114,7 @@ function emitTreeList(doc, ctx, helpers) {
 }
 
 function emitTreeListVue(doc, form, helpers) {
+  const { queryHandler } = listBindings(doc);
   const lines = [];
   lines.push("<template>");
   lines.push('  <div class="app-container app-page-container" style="height: 100%">');
@@ -105,13 +127,7 @@ function emitTreeListVue(doc, form, helpers) {
   lines.push("        />");
   lines.push("      </template>");
   lines.push("      <template #right>");
-  lines.push("        <BaseQuery");
-  lines.push("          :form=\"queryParam\"");
-  lines.push("          :items=\"queryItems\"");
-  lines.push(`          :columns="${doc.queryColumns || 4}"`);
-  lines.push("          @select=\"select\"");
-  lines.push("          @reset=\"select\"");
-  lines.push("        />");
+  lines.push(...emitBaseQuery(doc, "        "));
   lines.push('        <BaseToolbar size="small" :items="toolbars" />');
   lines.push(`        <div class="list-title">${helpers.text(doc.listTitle || doc.page)}</div>`);
   lines.push("        <BaseTable");
@@ -123,34 +139,40 @@ function emitTreeListVue(doc, form, helpers) {
   lines.push("          showToolbar");
   lines.push("        />");
   lines.push("        <div class=\"list-page__pager\">");
-  lines.push("          <jh-pagination");
-  lines.push("            v-show=\"page.total && page.total > 0\"");
-  lines.push("            :total=\"page.total || 0\"");
-  lines.push("            v-model:currentPage=\"page.current\"");
-  lines.push("            v-model:pageSize=\"page.size\"");
-  lines.push("            @current-change=\"select\"");
-  lines.push("            @size-change=\"select\"");
-  lines.push("          />");
+  lines.push(...emitPager(doc, "          "));
   lines.push("        </div>");
   lines.push("      </template>");
   lines.push("    </jh-drag-col>");
   if (form) {
-    lines.push('  <c_formModal ref="editModalRef" v-bind="modalConfig" @ok="select" />');
+    lines.push(`  <c_formModal ref="editModalRef" v-bind="modalConfig" @ok="${queryHandler}" />`);
   }
   lines.push("  </div>");
   lines.push("</template>");
   lines.push("");
   lines.push('<script setup lang="ts">');
+  paginationImport(lines, doc);
+  emitTreeScript(lines, doc, form, helpers);
+  lines.push("</script>");
+  lines.push("");
+  lines.push('<style scoped lang="scss">');
+  lines.push('@import "./index.scss";');
+  lines.push("</style>");
+  return lines.join("\n") + "\n";
+}
+
+function emitTreeScript(lines, doc, form, helpers) {
+  const { latest, selectBinding } = listBindings(doc);
+  const treeImport = latest ? "usePageTree" : "loadTree";
   if (form) {
     lines.push('import c_formModal from "@/components/local/c_formModal/index.vue";');
-    lines.push('import { createPage, loadTree, TABLE_CID, modalConfig } from "./data";');
+    lines.push(`import { createPage, ${treeImport}, TABLE_CID, modalConfig } from "./data";`);
     lines.push("");
     lines.push("// 表单弹窗引用");
     lines.push("const editModalRef = ref<InstanceType<typeof c_formModal>>();");
     lines.push("");
     lines.push("const Page = createPage(editModalRef);");
   } else {
-    lines.push('import { createPage, loadTree, TABLE_CID } from "./data";');
+    lines.push(`import { createPage, ${treeImport}, TABLE_CID } from "./data";`);
     lines.push("");
     lines.push("const Page = createPage();");
   }
@@ -159,21 +181,15 @@ function emitTreeListVue(doc, form, helpers) {
   lines.push("  page,");
   lines.push("  queryParam,");
   lines.push("  list,");
-  lines.push("  treeData,");
+  if (!latest) lines.push("  treeData,");
   lines.push("  queryItems,");
   lines.push("  columns,");
   lines.push("  toolbars,");
-  lines.push("  select,");
-  lines.push("  handleNodeClick,");
+  lines.push(selectBinding);
+  if (!latest) lines.push("  handleNodeClick,");
   lines.push("} = Page;");
   lines.push("");
-  lines.push(...helpers.emitListMount(doc, true));
-  lines.push("</script>");
-  lines.push("");
-  lines.push('<style scoped lang="scss">');
-  lines.push('@import "./index.scss";');
-  lines.push("</style>");
-  return lines.join("\n") + "\n";
+  lines.push(...latest ? helpers.emitListSearch(doc) : helpers.emitListMount(doc, true));
 }
 
 function emitTreeListScss() {
@@ -219,6 +235,7 @@ function emitRecordFormItems(doc) {
         lines.push("    logicType: BusLogicDataType.dict,");
         lines.push(`    logicValue: ${qs(field.dictCode)},`);
       }
+      if (doc.generator?.revision === 5) lines.push(...require("./form-editor.cjs").fieldProps(doc, field));
       if (field.required) lines.push("    required: true,");
       lines.push("  },");
       blocks.push(lines.join("\n"));
@@ -247,7 +264,20 @@ function emitBottomPlainColumns(columns, cidConst, doc) {
   return blocks.join("\n");
 }
 
-function emitRecordForm(doc, ctx) {
+function emitEditor(doc, ctx, helpers) {
+  const toggle = needsRequiredToggle(doc);
+  const editor = require("./form-editor.cjs");
+  const record = doc.pattern === "record-form";
+  const columns = record ? emitBottomPlainColumns(doc.subTables?.[0]?.columns, "BOTTOM_TABLE_CID", doc) : "";
+  return {
+    "data.ts": editor.emitData(doc, ctx, { helpers, columns, items: emitRecordFormItems(doc) }),
+    "index.vue": editor.emitVue(doc, toggle, helpers.text(doc.page)),
+    "index.scss": record ? emitRecordFormScss() : emitFormRouteScss(toggle),
+  };
+}
+
+function emitRecordForm(doc, ctx, helpers) {
+  if (doc.generator?.revision === 5) return emitEditor(doc, ctx, helpers);
   const mapping = (doc.features && doc.features.responseMapping) || {};
   const sub = (doc.subTables || [])[0] || { name: "detail", label: "明细", columns: [] };
   const queryItems = (doc.query || [])
@@ -471,6 +501,7 @@ function needsRequiredToggle(doc) {
 }
 
 function emitFormRoute(doc, ctx, helpers) {
+  if (doc.generator?.revision === 5) return emitEditor(doc, ctx, helpers);
   const pageName = pascal(doc.resourceName || doc.pageAbbr || "Page");
   const toggle = needsRequiredToggle(doc);
   const dataTs = [

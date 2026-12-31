@@ -169,7 +169,18 @@ function inspectRows(rows, doc, state) {
     return `无法从返回类型核实 rowKey（${doc.rowKey}）为必有的字符串或数字`;
   }
   const missing = doc.columns.find(column => !field(row, column.name, state));
-  return missing ? `返回的列表行类型未声明列字段 ${missing.name}` : null;
+  if (missing) return `返回的列表行类型未声明列字段 ${missing.name}`;
+  return inspectDetailFields(row, doc, state);
+}
+
+function inspectDetailFields(row, doc, state) {
+  for (const item of doc.detailFields || []) {
+    const entry = field(row, item.name, state);
+    if (!entry || !scalarMatches(shapeOf(entry, state), new Set(SCALARS.values()), state)) {
+      return `无法从列表行类型核实详情字段 ${item.name} 为可展示的文本、数字或布尔值`;
+    }
+  }
+  return null;
 }
 
 function requiredRequestFields(shape, state, depth = 0) {
@@ -206,12 +217,19 @@ function inspectListContract(parser, body, node, filename, doc, readSource) {
   const declared = shapeOf(value(node.returnType?.typeAnnotation, scope), state);
   if (declared?.kind !== "promise") return "缺少可核实的 Promise 列表返回类型，请使用项目现有接口契约";
   const response = shapeOf(declared.element, state);
-  const rowsError = inspectRows(atPath(response, doc.robotApi.rows, state), doc, state);
-  if (rowsError) return rowsError;
-  const total = atPath(response, doc.robotApi.total, state);
-  if (!scalarMatches(total, new Set(["number"]), state)) return `无法从返回类型核实 robotApi.total（${doc.robotApi.total.join(".")}）为必有的数字`;
+  const responseError = inspectRows(atPath(response, doc.robotApi.rows, state), doc, state) || inspectCounters(response, doc, state);
+  if (responseError) return responseError;
   const parameter = node.params[0]?.left || node.params[0];
   return inspectRequest(shapeOf(value(parameter?.typeAnnotation?.typeAnnotation, scope), state), doc, state);
+}
+
+function inspectCounters(response, doc, state) {
+  for (const key of doc.robotApi.page ? ["total", "page", "pageSize"] : ["total"]) {
+    const path = doc.robotApi[key];
+    if (!scalarMatches(atPath(response, path, state), new Set(["number"]), state)) return `无法从返回类型核实 robotApi.${key}（${path.join(".")}）为必有的数字`;
+  }
+
+  return null;
 }
 
 module.exports = { inspectListContract };

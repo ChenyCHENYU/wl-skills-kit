@@ -28,6 +28,8 @@
 ```typescript
 import { getAction } from "@jhlc/common-core/src/api/action";
 import { useRouter } from "vue-router";
+import { ref, type Ref } from "vue";
+import type DomainTabs from "@/components/local/c_[domainTabs]/index.vue";
 
 export const API_CONFIG = {
   changeHistoryList: "/[服务缩写]/[资源]/changeHistory/queryPage",
@@ -44,25 +46,28 @@ export interface HistoryRecord {
   changePerson: string;
 }
 
-export function useChangeHistory(tabsRef: any) {
+/** 管理变更记录选择与详情展示。 */
+export function useChangeHistory(tabsRef: Ref<InstanceType<typeof DomainTabs> | undefined>) {
   const router = useRouter();
   const loading = ref(false);
   const historyLoading = ref(false);
   const historyList = ref<HistoryRecord[]>([]);
   const selectedId = ref<string>("");
+  /** 按单据读取变更记录并展示第一条的详情。 */
   async function loadHistoryList(applyId: string) {
     historyLoading.value = true;
     try {
       const res = await getAction(API_CONFIG.changeHistoryList, { applyId });
       historyList.value = res?.records || res?.data?.records || [];
-    } finally {
-      historyLoading.value = false;
       if (historyList.value.length > 0) {
         await loadHistoryDetail(historyList.value[0].id);
       }
+    } finally {
+      historyLoading.value = false;
     }
   }
 
+  /** 展示指定变更记录及对比内容。 */
   async function loadHistoryDetail(id: string) {
     selectedId.value = id;
     loading.value = true;
@@ -70,8 +75,9 @@ export function useChangeHistory(tabsRef: any) {
       const res = await getAction(resolveApiPath(API_CONFIG.getById, id), {});
       tabsRef.value?.loadData(res?.data || res);
       const diffRes = await getAction(resolveApiPath(API_CONFIG.getDiffById, id), {});
-      if (diffRes?.data || diffRes) {
-        tabsRef.value?.loadDiffData(diffRes?.data || diffRes);
+      const diff = diffRes?.data || diffRes;
+      if (diff) {
+        tabsRef.value?.loadDiffData(diff);
       } else {
         tabsRef.value?.clearDiffData();
       }
@@ -80,11 +86,13 @@ export function useChangeHistory(tabsRef: any) {
     }
   }
 
+  /** 只在选择不同记录时重新查询。 */
   function handleSelectHistory(item: HistoryRecord) {
-    if (item.id === selectedId.value) return;
+    if (item.id === selectedId.value) { return; }
     loadHistoryDetail(item.id);
   }
 
+  /** 返回上一个页面。 */
   function handleCancel() { router.back(); }
 
   return { loading, historyLoading, historyList, selectedId, loadHistoryList, handleSelectHistory, handleCancel };
@@ -97,7 +105,7 @@ export function useChangeHistory(tabsRef: any) {
 <template>
   <div class="app-container [page-class]">
     <!-- 左侧：变更历史记录面板 -->
-    <div class="history-panel" v-loading="historyLoading">
+    <div v-loading="historyLoading" class="history-panel">
       <div class="history-panel__header">变更记录</div>
       <div class="history-panel__list">
         <div v-for="item in historyList" :key="item.id" class="history-card"
@@ -114,7 +122,7 @@ export function useChangeHistory(tabsRef: any) {
       </div>
     </div>
     <!-- 右侧：变更详情面板 -->
-    <div class="detail-panel" v-loading="loading">
+    <div v-loading="loading" class="detail-panel">
       <div class="page-header">
         <span class="page-title">[实体]变更详情</span>
         <span class="page-tag page-tag--change">变更</span>
@@ -124,7 +132,7 @@ export function useChangeHistory(tabsRef: any) {
         <el-button size="small" @click="handleCancel">取消</el-button>
       </div>
       <div class="detail-panel__body">
-        <c_[domainTabs] ref="tabsRef" mode="view" />
+        <DomainTabs ref="tabsRef" mode="view" />
       </div>
     </div>
   </div>
@@ -134,9 +142,10 @@ export function useChangeHistory(tabsRef: any) {
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useChangeHistory } from "./data";
-import c_[domainTabs] from "@/components/local/c_[domainTabs]/index.vue";
+import { onMounted, ref } from "vue";
+import DomainTabs from "@/components/local/c_[domainTabs]/index.vue";
 
-const tabsRef = ref();
+const tabsRef = ref<InstanceType<typeof DomainTabs>>();
 const route = useRoute();
 const { loading, historyLoading, historyList, selectedId, loadHistoryList, handleSelectHistory, handleCancel } = useChangeHistory(tabsRef);
 

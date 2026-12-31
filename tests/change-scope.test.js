@@ -5,7 +5,7 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 
 const integration = require("../lib/task-integration");
-const { scopeKind } = require("../lib/change-scope");
+const { assessScope, attachRobotScope, attachScope, scopeKind } = require("../lib/change-scope");
 const { dispatchTool, HANDLERS } = require("../mcp/server");
 const { handleMenuUpsert } = require("../mcp/tools/menuSync");
 const rootPackage = path.resolve(import.meta.dirname, "..");
@@ -47,6 +47,224 @@ function fixture() {
   return { root, run, task, check, status };
 }
 afterEach(() => { vi.unstubAllEnvs(); roots.splice(0).forEach(root => fs.rmSync(root, { force: true, recursive: true })); });
+
+describe("batch draft selection", () => {
+  it("matches validation ownership, ignoring other profiles and their edits without hiding ordinary folders", () => {
+    const { root, task, check, status } = fixture();
+    const nested = "src/views/subproject";
+    const child = nested + "/src/views/detail/index.vue";
+    write(root, nested + "/package.json", JSON.stringify({ wlSkills: { kit: { profile: "robot-admin" } } }));
+    write(root, child, "<template>子工程</template>");
+    const plan = task(undefined, ["--page-scope", "checks/pages.json"]).report;
+    expect(plan.changeScope.baseline.pageCount).toBe(3);
+    expect(plan.changeScope.separateProjects).toEqual([nested]);
+    expect(plan.changeScope.basis).toContain("独立工程未纳入");
+    expect(check("src/views", ["--page-verifier", "checks/verify.cjs"]).report.summary.changeScope.behavior.status).toBe("passed");
+    write(root, child, "<template>修改子工程</template>");
+    expect(status().changeScopeVerification.behavior.status).toBe("passed");
+    write(root, "src/views/batching/package.json", JSON.stringify({ name: "new-owner" }));
+    const changed = status().changeScopeVerification;
+    expect(changed.behavior.status).toBe("skipped");
+    expect(changed.problems.join(" ")).toContain("原计划页面已归属独立工程");
+    expect(changed.missing).toContain("src/views/batching");
+  });
+
+  it("keeps the full local inventory while limiting plans and status to labelled samples", () => {
+    const { root, task, status, run } = fixture();
+    for (let n = 0; n < 18; n++) write(root, `src/views/workstation-${n}/index.vue`, "<template><div /></template>");
+    const plan = task("给所有页面统一补齐查询反馈", ["--detail", "summary"]).report;
+    expect(plan.changeScope).toMatchObject({ affectedPagesCount: 21, affectedPagesTruncated: true, baseline: { pageCount: 21 } });
+    expect(plan.changeScope.affectedPages).toHaveLength(10);
+    expect(plan.changeScope.baseline.pages).toBeUndefined();
+    const original = JSON.parse(fs.readFileSync(path.resolve(root, plan.recordPath), "utf8"));
+    expect(original.decision.changeScope.baseline.pages).toHaveLength(21);
+    expect(original.eventId).toEqual(plan.fullEvidence.eventId);
+    const summary = run(["status", "--run-id", plan.runId, "--detail", "summary", "--json"]).report;
+    expect(summary.changeScopeVerification).toMatchObject({ missingCount: 21, missingTruncated: true });
+    expect(summary.changeScopeVerification.missing).toHaveLength(5);
+    expect(summary.notice.summary).toContain("共 21 项");
+    expect(status().changeScopeVerification.missing).toHaveLength(21);
+  });
+
+  it("does not claim static coverage for an empty selection", () => {
+    const { task, status } = fixture();
+    task("给所有工位页面统一补齐查询反馈");
+    const coverage = status().changeScopeVerification.checks.find(check => check.id === "batch-page-coverage");
+    expect(coverage).toMatchObject({ status: "skipped", reason: expect.stringContaining("尚未确定") });
+  });
+
+  const domain = "src/views/steelmaking/performance";
+  const prompt = "给炼钢所有工位页面统一补齐查询反馈";
+  const draft = (root, targets, task = prompt) => attachScope(
+    { applicable: true, requiredChecks: [], requiredFiles: [] }, { task, targets }, root,
+  ).changeScope;
+  const paths = scope => scope.affectedPages.map(item => item.path);
+
+  it("prioritizes a directory over 所有, without losing independent pages or the outside baseline", () => {
+    const { root, task, status } = fixture();
+    for (const name of ["eaf", "batching"]) write(root, `${domain}/${name}/index.vue`, "<template><div /></template>");
+    write(root, `${domain}-other/index.vue`, "<template><div /></template>");
+    const result = task(prompt, ["--target", domain]);
+    expect(result.status, result.stderr).toBe(0);
+    const scope = result.report.decision.changeScope;
+    expect(paths(scope)).toEqual([`${domain}/batching`, `${domain}/eaf`]);
+    expect(scope.scanRoots).toEqual([domain]);
+    expect(scope.baseline.pages).toHaveLength(6);
+    expect(status().changeScopeVerification.unclassifiedCount).toBe(0);
+    write(root, "src/views/settings/data.ts", "export const unexpected = true;");
+    const checked = status().changeScopeVerification;
+    expect(checked.problems.join(" ")).toContain("未声明的页面被修改：src/views/settings");
+    expect(checked.behavior.status).toBe("skipped");
+  });
+  it("handles natural workstation language and an explicit target without a page keyword", () => {
+    const { task } = fixture();
+    const plan = task("给各个工位补上查询反馈", ["--target", "src/views/station"]);
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(paths(plan.report.decision.changeScope)).toEqual(["src/views/station"]);
+    expect(plan.report.decision.requiredChecks).toContain("batch-page-behavior");
+  });
+  it("resolves the target relative to the actual child project from an aggregate root", () => {
+    const { root } = fixture();
+    const plan = integration.runTaskAction("task", {
+      projectRoot: path.dirname(root), runId: "parent-path", task: "为炼钢模块批量补充页面查询提示",
+      targets: [`${path.basename(root)}/src/views/batching/index.vue`],
+    });
+    expect(paths(plan.decision.changeScope)).toEqual(["src/views/batching"]);
+  });
+  it("uses the nearest page for individual files, deduplicates overlaps and keeps unmatched input narrow", () => {
+    const { root } = fixture();
+    write(root, "src/views/station/components/picker/index.vue", "<template><div /></template>");
+    const one = draft(root, [".", "src/views/station/index.vue", "src/views/station/data.ts"]);
+    expect(paths(one)).toEqual(["src/views/station"]);
+    expect(one.scanRoots).toEqual(["src/views/station"]);
+    const pair = draft(root, ["src/views/station/components/picker/index.vue", "src/views/batching/data.ts"]);
+    expect(paths(pair)).toEqual(["src/views/batching", "src/views/station/components/picker"]);
+    expect(paths(draft(root, ["src/components/Workstation.vue"]))).toEqual([]);
+    expect(paths(draft(root, ["src/views/missing"]))).toEqual([]);
+  });
+  it("only preselects all candidates for a root or explicit project-wide request", () => {
+    const { root } = fixture();
+    expect(paths(draft(root, ["."]))).toHaveLength(3);
+    expect(paths(draft(root, [root]))).toHaveLength(3);
+    expect(paths(draft(root, [], "统一修改所有页面"))).toHaveLength(3);
+    expect(paths(draft(root, [], "优化整个项目的页面"))).toHaveLength(3);
+    expect(paths(draft(root, ["src/views/batching"], "统一修改所有页面"))).toEqual(["src/views/batching"]);
+    expect(paths(draft(root, []))).toEqual([]);
+    expect(paths(draft(root, [], "给炼钢所有页面统一补齐查询反馈"))).toEqual([]);
+    expect(paths(draft(root, [], "给所有工位页面补齐查询反馈"))).toEqual([]);
+    expect(paths(draft(root, [], "给所有炼钢工位增加查询提示"))).toEqual([]);
+  });
+  it.each(["给每个工位补上查询提示", "给各个页面完善加载反馈", "为炼钢模块批量补充页面查询提示"])("recognizes page groups: %s", text => {
+    expect(scopeKind(text)).toBe("batch-pages");
+  });
+  it.each(["不要给各个工位补上查询反馈", "修改页面里所有按钮的间距", "页面里给每个字段补上提示", "修复工位页面批量删除问题"])("does not confuse field or row batches with page work: %s", text => {
+    expect(scopeKind(text)).toBeNull();
+  });
+});
+
+describe("distinguishing page-local components from independent pages", () => {
+  const owner = "src/views/batching";
+  const child = owner + "/components/picker";
+  const prompt = "统一为所有页面补齐查询反馈";
+  const decision = { applicable: true, requiredChecks: [], requiredFiles: [] };
+  const scopeFor = (root, options = {}) => attachScope(decision, { task: prompt, ...options }, root).changeScope;
+  const childSource = '<script setup lang="ts">defineProps<{ label: string }>()</script><template><div/></template>';
+  function picker(root, page = owner) {
+    write(root, page + "/components/picker/index.vue", childSource);
+    write(root, page + "/data.ts", 'import Picker from "./components/picker/index.vue"; export const fields = [{ component: Picker }];');
+  }
+  it("keeps the inventory, checks behavior on the owner, then reopens a changed association", () => {
+    const { root, task, check, status } = fixture();
+    picker(root);
+    write(root, "src/util/pages-dev.ts", 'export const loaders = import.meta.glob("../views/**/*.vue");');
+    const draft = scopeFor(root, { targets: ["src/views"] });
+    expect(draft.baseline.pages).toContain(child);
+    expect(draft.affectedPages.map(page => page.path)).toEqual([owner, "src/views/settings", "src/views/station"]);
+    expect(draft.linkedComponents).toEqual([{ path: child, owner, importedBy: owner + "/data.ts" }]);
+    const plan = task(prompt, ["--page-scope", "checks/pages.json"]);
+    expect(plan.report.decision.changeScope.linkedComponents).toEqual(draft.linkedComponents);
+    write(root, child + "/index.vue", childSource.replace("<div/>", "<span/>"));
+    const validation = check("src/views", ["--page-verifier", "checks/verify.cjs"]);
+    expect(validation.report.summary.changeScope.behavior).toMatchObject({ status: "passed", pageCount: 2 });
+    write(root, child + "/data.ts", "export const text = 'renamed';");
+    expect(status().changeScopeVerification.behavior.status).toBe("skipped");
+    write(root, "src/router/index.ts", `export const routes = [{ component: () => import("@/views/batching/components/picker/index.vue") }];`);
+    expect(status().changeScopeVerification.unclassifiedCandidates).toEqual([child]);
+  });
+  it.each([
+    ["src/router/index.ts", 'import Item from "../views/batching/components/picker"; export default [{ component: Item }];'],
+    ["routes.json", '{"name":"batching/components/picker/index.vue"}'],
+    ["vite/plugins/shared/pages.ts", 'export default { components: [["picker", "选人页面"]] };'],
+    ["src/admin.routes.ts", 'export default import.meta.glob("./views/**/index.vue");'],
+    [child + "/data.ts", "export const pageDefinition = { name: 'Picker' };"],
+    [child + "/index.vue", '<template><div /></template>'],
+    [owner + "/data.ts", 'import type Picker from "./components/picker/index.vue";'],
+  ])("keeps routed and ambiguous entries, including %s", (file, source) => {
+    const { root } = fixture();
+    picker(root);
+    write(root, file, source);
+    const scope = scopeFor(root, { targets: [owner] });
+    expect(scope.affectedPages.map(page => page.path).sort()).toEqual([owner, child]);
+    expect(scope.linkedComponents).toBeUndefined();
+  });
+  it("respects explicit requests, declarations, exclusions, and the nearest selected owner", () => {
+    const { root } = fixture();
+    picker(root);
+    for (const targets of [[owner, child], [owner, child + "/index.vue"], [child]]) {
+      expect(scopeFor(root, { targets }).affectedPages.map(page => page.path)).toContain(child);
+    }
+    const pageScope = "checks/picker.json";
+    write(root, pageScope, JSON.stringify({ basis: "单独验收子项", scanRoots: [child],
+      affectedPages: [{ path: child, expectation: "搜索有反馈" }], excludedPages: [] }));
+    const single = scopeFor(root, { pageScope });
+    expect(single.affectedPages.map(page => page.path)).toEqual([child]);
+    const existing = JSON.parse(fs.readFileSync(path.join(root, "checks/pages.json")));
+    existing.excludedPages.push({ path: child, reason: "本次不改动选人" });
+    write(root, "checks/excluded.json", JSON.stringify(existing));
+    const excluded = scopeFor(root, { pageScope: "checks/excluded.json" });
+    expect(excluded.linkedComponents).toBeUndefined();
+    write(root, child + "/data.ts", "export const changed = 1;");
+    expect(assessScope(root, { decision: { changeScope: excluded } }).problems.join()).toContain("未声明的页面被修改：" + child);
+    expect(assessScope(root, { decision: { changeScope: single } }).problems).toEqual([]);
+  });
+  it("rechecks aliased parent imports and leaves a folder with no verified owner to review", () => {
+    const { root } = fixture();
+    picker(root);
+    write(root, "tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "@/*": ["src/*"] } } }));
+    write(root, owner + "/data.ts", 'export const fields = [];');
+    write(root, owner + "/index.vue", '<script setup>import Picker from "@/views/batching/components/picker/index.vue";</script><template><Picker/></template>');
+    const pageScope = "checks/pages.json";
+    const declared = scopeFor(root, { pageScope });
+    expect(declared.linkedComponents[0].importedBy).toBe(owner + "/index.vue");
+    const explicit = scopeFor(root, { pageScope, targets: [child] });
+    expect(assessScope(root, { decision: { changeScope: explicit } }).unclassifiedCandidates).toEqual([child]);
+    write(root, owner + "/index.vue", "<template><div /></template>");
+    expect(assessScope(root, { decision: { changeScope: declared } }).unclassifiedCandidates).toEqual([child]);
+    picker(root, "src/views/reports");
+    expect(scopeFor(root).affectedPages.map(item => item.path)).toContain("src/views/reports/components/picker");
+  });
+  it("protects a configured page root without applying private-component inference to RobotAdmin", () => {
+    const { root } = fixture();
+    const meta = JSON.parse(fs.readFileSync(path.join(root, "package.json")));
+    meta.wlSkills.kit.options = { page: { root: "src/features" } };
+    write(root, "package.json", JSON.stringify(meta));
+    const page = "src/features/stock";
+    write(root, page + "/index.vue", "<template><div /></template>");
+    picker(root, page);
+    const scope = scopeFor(root);
+    expect(scope.affectedPages.map(item => item.path)).toContain(page);
+    expect(scope.linkedComponents[0].owner).toBe(page);
+    const menu = scopeFor(root, { task: "调整菜单顺序" });
+    write(root, page + "/data.ts", "export const changed = 1;");
+    expect(assessScope(root, { decision: { changeScope: menu } }).changes).toEqual([page + "/data.ts"]);
+    meta.wlSkills.kit = { profile: "robot-admin" };
+    write(root, "package.json", JSON.stringify(meta));
+    picker(root);
+    const robot = attachRobotScope(decision, { task: prompt, pageScope: "checks/pages.json" }, root, "batch-pages");
+    expect(robot.changeScope.linkedComponents).toBeUndefined();
+    expect(assessScope(root, { decision: robot }).unclassifiedCandidates).toEqual([child]);
+  });
+});
 
 describe("scope supervision through public CLI", () => {
   it("discovers the independent page and keeps static/behavior coverage separate", () => {
@@ -494,7 +712,7 @@ describe("MCP guarded menu ordering without business requests", () => {
       expect(JSON.parse(stdout.mock.calls.at(-1)[0]).result.isError).toBe(true);
     } finally { Object.assign(descriptor, prior); stdout.mockRestore(); }
   });
-  it("reuses the selected task for consecutive MCP calls without an explicit runId", async () => {
+  it("requires the explicit runId for menu writes with an active scope", async () => {
     const { root } = fixture();
     vi.stubEnv("WL_PROJECT_ROOT", root);
     integration.runTaskAction("task", { projectRoot: root, task: "调整菜单顺序", runId: "implicit-menu-order" });
@@ -507,7 +725,9 @@ describe("MCP guarded menu ordering without business requests", () => {
     try {
       await dispatchTool(4, "wls_menu_upsert", { items: [{ id: "one", orderNum: 2 }] });
       await dispatchTool(5, "wls_menu_upsert", { items: [{ id: "one", orderNum: 3 }] });
-      expect(received.map(input => input.runId)).toEqual(["implicit-menu-order", "implicit-menu-order"]);
+      expect(received).toHaveLength(0);
+      await dispatchTool(6, "wls_menu_upsert", { runId: "implicit-menu-order", items: [{ id: "one", orderNum: 3 }] });
+      expect(received.map(input => input.runId)).toEqual(["implicit-menu-order"]);
       expect(received.every(input => input.orderOnly === true)).toBe(true);
     } finally { Object.assign(descriptor, prior); stdout.mockRestore(); }
   });

@@ -1,7 +1,7 @@
 {
   "id": "robot-admin",
   "trial": true,
-  "coverageNotice": "RobotAdmin 当前处于试用阶段。已验证普通远程列表生成、表格与本地路由校验，以及隔离浏览器中的标签往返。复杂编辑生成和生产联调仍待验证。",
+  "coverageNotice": "RobotAdmin 当前处于试用阶段。已验证普通远程列表生成、只读详情抽屉、表格与本地路由校验，以及隔离浏览器中的标签往返。复杂编辑生成和生产联调仍待验证。",
   "skills": {
     "page-codegen": "profiles/robot-admin/skills/page-codegen/SKILL.md",
     "convention-audit": "profiles/robot-admin/skills/convention-audit/SKILL.md"
@@ -10,7 +10,8 @@
     "profiles/robot-admin/standards/frontend.md"
   ],
   "documents": [
-    "profiles/robot-admin/templates/list.scenario.example.json"
+    "profiles/robot-admin/templates/list.scenario.example.json",
+    "profiles/robot-admin/templates/list-detail.scenario.example.json"
   ],
   "tools": [],
   "validator": "profiles/robot-admin/validate.cjs",
@@ -26,9 +27,22 @@
     {
       "revision": 3,
       "module": "templates/list-generator.cjs"
+    },
+    {
+      "revision": 4,
+      "module": "templates/list-generator.cjs"
+    },
+    {
+      "revision": 5,
+      "module": "templates/list-generator.cjs"
     }
   ],
   "routing": {
+    "convention-audit": {
+      "intentPatterns": [
+        "(?:排查|修复|修正|核对|检查|验证|复验)[^，。；;\\n]{0,18}(?:表格|表单|编辑器|保存失败|提交失败|重复提交|重复写入|保存确认丢失|保存结果未知|提交超时|写入重放|按钮|主题|分页|行标识|MachTable|C_Table|C_Form|NButton)"
+      ]
+    },
     "page-codegen": {
       "name": "RobotAdmin 页面生成",
       "triggers": [

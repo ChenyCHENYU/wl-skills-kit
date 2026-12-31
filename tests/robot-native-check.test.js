@@ -22,7 +22,7 @@ function fixture(profile = "robot-admin") {
   const projectRoot = path.join(fs.realpathSync(base), "project");
   write(projectRoot, "package.json", JSON.stringify({
     name: "robot-native-check-fixture", dependencies: { vue: "^3", "@agile-team/wl-skills-kit": "*" },
-    scripts: { lint: "unused by the fixture shim", typecheck: "unused by the fixture shim", test: "unused", deploy: "unused" },
+    scripts: { lint: "unused by the fixture shim", typecheck: "unused by the fixture shim", test: "bun test --max-concurrency=1", deploy: "unused" },
     wlSkills: { kit: { profile } },
   }));
   write(projectRoot, "AGENTS.md", "# 项目约定\n");
@@ -185,4 +185,18 @@ it.skipIf(process.platform === "win32")("the CLI runs exactly one requested proj
   expect(accepted.status, accepted.stderr).toBe(0);
   expect(JSON.parse(accepted.stdout)).toMatchObject({ status: "passed", argv: ["bun", "run", "typecheck"], exitCode: 0 });
   expect(accepted.stdout).not.toContain("child ran");
+});
+
+it("selects a session reference only for relevant RobotAdmin edits, without adding it to ordinary list work", () => {
+  const input = fixture();
+  const task = "检查编辑表单提交失败后草稿保留、重试和回填";
+  const result = plan(input, task);
+  expect(result.decision.selectedSkills).toContain("convention-audit");
+  expect(result.requiredFiles.some(file => file.endsWith("/useVerifiedEdit.ts"))).toBe(true);
+  expect(result.notice.nextActions.some(item => item.code === "robot-edit-session")).toBe(true);
+  expect(result.projectVerification.checks.find(check => check.id === "test").argv).toEqual(["bun", "run", "test"]);
+  expect(plan(input, "修复保存确认丢失后重复提交").projectVerification.editor.template).toMatch(/useVerifiedEdit/);
+  for (const other of [plan(input, "检查表格行标识"), plan(fixture("wl-jh"), task)]) {
+    expect(other.requiredFiles.some(file => file.endsWith("/useVerifiedEdit.ts"))).toBe(false);
+  }
 });

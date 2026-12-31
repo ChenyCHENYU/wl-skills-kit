@@ -1,6 +1,7 @@
 {
   "kind": "wl-scenario",
   "schemaVersion": 1,
+  "generator": { "profile": "wl-jh", "revision": 3 },
   "templateId": "universal.list",
   "domain": "universal",
   "title": "标准列表页：查询 + 工具栏 + 表格 + 分页 + CRUD 弹窗",
