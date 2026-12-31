@@ -6,13 +6,13 @@
 
 模板使用自动导入组件时，提取器从 `src/components.d.ts` 或 `components.d.ts` 的 `GlobalComponents` 追踪实际使用的组件，并递归保留源码和样式；显式导入优先。声明文件作为编译证据保留，不展开未使用组件的源码。此方式不执行 Vite 配置，不影响没有自动导入声明的旧项目。组件声明必须与真实插件配置一致，归档时仍需验证实际构建和运行结果。
 
-详细规范见包内 `files/.wl-skills/docs/page-spec-schema.md`（安装后为 `.wl-skills/docs/page-spec-schema.md`）。
+详细数据契约见 [页面规格 Schema](../files/.wl-skills/docs/page-spec-schema.md)。使用场景输入生成页面时，按 [场景模板指南](../files/.wl-skills/docs/scenario-template.md) 校验和渲染。
 
 以下旧参考手册保留给原型扫描、旧项目需求规格以及用户显式选择的 scenario 生成输入；这些输入不自动成为实现驱动页面的持续事实源。
 
 ---
 
-# page-spec JSON 参考手册 — 页面规格定义完全指南
+## 旧版 page-spec 字段参考
 
 > **受众**：前端开发者  
 > **目的**：理解 page-spec JSON 的完整结构，支持三个场景：  
@@ -22,12 +22,12 @@
 
 ---
 
-## 什么是 page-spec
+### 什么是 page-spec
 
 `page-spec` 是 AI 代码生成链路中的"中间语言"：
 
 ```
-已评审需求/原型/详设 → page-spec JSON → validate --strict → page-codegen → 构建验证
+已评审需求或原型 → 核对旧规格输入 → 生成或实现页面 → 页面校验与构建验证
 ```
 
 - **面向机器**（page-codegen 读取），但**人类可读**
@@ -36,9 +36,9 @@
 
 ---
 
-## 完整字段参考
+### 完整字段参考
 
-### 顶层基本信息
+#### 顶层基本信息
 
 ```jsonc
 {
@@ -73,7 +73,7 @@
 核对 query/columns/formSections、create 必填字段、固定上下文和多资源绑定。纯展示字段必须
 显式声明 `"contractField": false`，禁止靠字段名白名单或扫描器猜测跳过。
 
-#### `mode` 枚举值
+##### `mode` 枚举值
 
 旧版 `pageName/pattern/path/field` 仍会被校验器归一化，但新产物统一使用 `page/mode/dir/name`，避免两套结构继续漂移。
 
@@ -87,7 +87,7 @@
 
 ---
 
-### query — 查询条件字段
+#### query — 查询条件字段
 
 ```jsonc
 "query": [
@@ -138,7 +138,7 @@
 
 ---
 
-### toolbar — 工具栏按钮
+#### toolbar — 工具栏按钮
 
 ```jsonc
 "toolbar": [
@@ -149,7 +149,7 @@
 ]
 ```
 
-#### `type` 与原型颜色对应
+##### `type` 与原型颜色对应
 
 | 原型颜色 | type 值 | 说明 |
 |---|---|---|
@@ -158,7 +158,7 @@
 | 红色按钮 | `danger` | 危险操作：删除、作废 |
 | 灰色/默认 | `default` | 辅助操作 |
 
-#### `action` 枚举
+##### `action` 枚举
 
 | 值 | 含义 |
 |---|---|
@@ -171,7 +171,7 @@
 
 ---
 
-### columns — 表格列
+#### columns — 表格列
 
 ```jsonc
 "columns": [
@@ -199,7 +199,7 @@
 
 ---
 
-### operations — 操作列按钮
+#### operations — 操作列按钮
 
 ```jsonc
 "operations": [
@@ -215,7 +215,7 @@
 
 ---
 
-### subTables — 内嵌子表
+#### subTables — 内嵌子表
 
 适用于页面中存在关联子表（如"工单明细"、"产品清单"）的情况：
 
@@ -237,7 +237,7 @@
 ]
 ```
 
-#### `editable` / `inlineEdit` 判断规则
+##### `editable` / `inlineEdit` 判断规则
 
 | 原型特征 | editable | inlineEdit |
 |---|---|---|
@@ -248,7 +248,7 @@
 
 ---
 
-### formSections — 表单区块（FORM_TAB 页面 / 弹窗表单）
+#### formSections — 表单区块（FORM_TAB 页面 / 弹窗表单）
 
 ```jsonc
 "formSections": [
@@ -285,7 +285,7 @@
 
 ---
 
-### features — 页面特殊交互开关
+#### features — 页面特殊交互开关
 
 ```jsonc
 "features": {
@@ -357,7 +357,7 @@
 
 ---
 
-### notes — 补充说明
+#### notes — 补充说明
 
 ```jsonc
 "notes": [
@@ -377,7 +377,7 @@
 
 ---
 
-## 完整示例
+### 完整示例
 
 ```json
 {
@@ -432,7 +432,7 @@
 
 ---
 
-## 自检清单（提交 page-codegen 前）
+### 自检清单（提交 page-codegen 前）
 
 - [ ] `query` — 字段数量与原型/详设一致，顺序一致
 - [ ] `query` — 所有 `dict` 类型都有线上/后端确认的 `dictCode`
@@ -451,7 +451,7 @@
 
 ---
 
-## 手写 page-spec 的使用场景
+### 手写 page-spec 的使用场景
 
 **适合手写（跳过 prototype-scan）的情况**：
 - 没有 Axure 原型，也没有详设文档，只有口头/自然语言描述

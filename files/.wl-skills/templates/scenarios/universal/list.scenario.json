@@ -1,11 +1,13 @@
 {
   "kind": "wl-scenario",
   "schemaVersion": 1,
+  "generator": { "profile": "wl-jh", "revision": 3 },
   "templateId": "universal.list",
   "domain": "universal",
   "title": "标准列表页：查询 + 工具栏 + 表格 + 分页 + CRUD 弹窗",
   "pattern": "list",
   "renderTrack": "codegen",
+  "renderRevision": 2,
   "matchHints": ["单表格", "查询+工具栏+分页", "CRUD 弹窗", "列表查询"],
   "page": "【页面中文名】",
   "pageId": "【项目内稳定唯一，如 CUST001】",

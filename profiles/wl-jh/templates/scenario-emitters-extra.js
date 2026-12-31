@@ -1,5 +1,9 @@
 "use strict";
 
+const { emitBaseQuery, emitPager, listBindings, paginationImport } = require("./pagination.cjs");
+
+const { CODEGEN_RENDER_REVISION } = require("../../../lib/scenario-template");
+
 /**
  * lib/scenario-emitters-extra.js — tree-list / record-form / form-route / change-history 发射器
  *
@@ -24,6 +28,8 @@ function pascal(value) {
 // ─── tree-list（TPL-TREE-LIST.md 对齐） ───────────────────────────────────
 
 function buildTreeClassBlock(doc, helpers) {
+  if (doc.generator?.revision === 3) return helpers.emitClassBlock(doc);
+  const revised = doc.renderRevision === CODEGEN_RENDER_REVISION;
   return helpers
     .emitClassBlock(doc)
     .replace(
@@ -41,18 +47,42 @@ function buildTreeClassBlock(doc, helpers) {
         "  function handleNodeClick(data: any) {",
         "    currentNodeId = data.id;",
         "    created.queryParam.value.treeId = data.id;",
-        "    created.page.current = 1;",
-        "    created.select();",
+        revised ? "    created.page.value.current = 1;" : "    created.page.current = 1;",
+        revised ? "    return created.select();" : "    created.select();",
         "  }",
         "",
-        "  return {",
-        "    ...created,",
+        ...(revised ? ["  return Object.assign(created, {"] : ["  return {", "    ...created,"]),
         "    treeData,",
         "    handleNodeClick,",
-        "  };",
+        revised ? "  });" : "  };",
         "}",
       ].join("\n"),
     );
+}
+
+function treeDataBindings(doc) {
+  if (doc.generator?.revision === 3) return [
+    "export function usePageTree(queryParam: any, search: () => Promise<void>) {",
+    "  const treeData = ref<any[]>([]);",
+    "  async function loadTree() {",
+    "    const res = await getAction(API_CONFIG.tree);",
+    "    treeData.value = res.result || res.data || res;",
+    "  }",
+    "  function handleNodeClick(data: any) {",
+    "    queryParam.value.treeId = data.id;",
+    "    return search();",
+    "  }",
+    "  return { treeData, loadTree, handleNodeClick };",
+    "}",
+  ].join("\n");
+  return [
+    "const treeData = ref<any[]>([]);",
+    "let currentNodeId: string | undefined;",
+    "export async function loadTree() {",
+    "  const res = await getAction(API_CONFIG.tree);",
+    "  treeData.value = res.result || res.data || res;",
+    "}",
+  ].join("\n\n");
 }
 
 function emitTreeList(doc, ctx, helpers) {
@@ -68,29 +98,23 @@ function emitTreeList(doc, ctx, helpers) {
     helpers.markerBlock("", "// ", "", "customImports", helpers.extensionCode(doc, "customImports")),
     `export const TABLE_CID = ${qs(ctx.tableCid)};`,
     helpers.emitApiBlock(helpers.buildApiConfig(doc)),
-    helpers.emitOptBlock(doc),
+    doc.renderRevision === CODEGEN_RENDER_REVISION ? helpers.emitOptBlock(doc) : "",
     form ? helpers.emitModalConfig(doc) : "",
     "// ===== 树形数据 =====",
-    "const treeData = ref<any[]>([]);",
-    "let currentNodeId: string | undefined;",
-    "",
-    "export async function loadTree() {",
-    "  const res = await getAction(API_CONFIG.tree);",
-    "  treeData.value = res.result || res.data || res;",
-    "}",
-    "",
+    treeDataBindings(doc),
     classBlock,
   ]
     .filter(Boolean)
     .join("\n\n");
   return {
     "data.ts": dataTs + "\n",
-    "index.vue": emitTreeListVue(doc, form),
+    "index.vue": emitTreeListVue(doc, form, helpers),
     "index.scss": emitTreeListScss(),
   };
 }
 
-function emitTreeListVue(doc, form) {
+function emitTreeListVue(doc, form, helpers) {
+  const { queryHandler } = listBindings(doc);
   const lines = [];
   lines.push("<template>");
   lines.push('  <div class="app-container app-page-container" style="height: 100%">');
@@ -103,15 +127,9 @@ function emitTreeListVue(doc, form) {
   lines.push("        />");
   lines.push("      </template>");
   lines.push("      <template #right>");
-  lines.push("        <BaseQuery");
-  lines.push("          :form=\"queryParam\"");
-  lines.push("          :items=\"queryItems\"");
-  lines.push(`          :columns="${doc.queryColumns || 4}"`);
-  lines.push("          @select=\"select\"");
-  lines.push("          @reset=\"select\"");
-  lines.push("        />");
+  lines.push(...emitBaseQuery(doc, "        "));
   lines.push('        <BaseToolbar size="small" :items="toolbars" />');
-  lines.push(`        <div class="list-title">${doc.listTitle || doc.page}</div>`);
+  lines.push(`        <div class="list-title">${helpers.text(doc.listTitle || doc.page)}</div>`);
   lines.push("        <BaseTable");
   lines.push("          ref=\"tableRef\"");
   lines.push('          render-type="agGrid"');
@@ -121,34 +139,40 @@ function emitTreeListVue(doc, form) {
   lines.push("          showToolbar");
   lines.push("        />");
   lines.push("        <div class=\"list-page__pager\">");
-  lines.push("          <jh-pagination");
-  lines.push("            v-show=\"page.total && page.total > 0\"");
-  lines.push("            :total=\"page.total || 0\"");
-  lines.push("            v-model:currentPage=\"page.current\"");
-  lines.push("            v-model:pageSize=\"page.size\"");
-  lines.push("            @current-change=\"select\"");
-  lines.push("            @size-change=\"select\"");
-  lines.push("          />");
+  lines.push(...emitPager(doc, "          "));
   lines.push("        </div>");
   lines.push("      </template>");
   lines.push("    </jh-drag-col>");
   if (form) {
-    lines.push('  <c_formModal ref="editModalRef" v-bind="modalConfig" @ok="select" />');
+    lines.push(`  <c_formModal ref="editModalRef" v-bind="modalConfig" @ok="${queryHandler}" />`);
   }
   lines.push("  </div>");
   lines.push("</template>");
   lines.push("");
   lines.push('<script setup lang="ts">');
+  paginationImport(lines, doc);
+  emitTreeScript(lines, doc, form, helpers);
+  lines.push("</script>");
+  lines.push("");
+  lines.push('<style scoped lang="scss">');
+  lines.push('@import "./index.scss";');
+  lines.push("</style>");
+  return lines.join("\n") + "\n";
+}
+
+function emitTreeScript(lines, doc, form, helpers) {
+  const { latest, selectBinding } = listBindings(doc);
+  const treeImport = latest ? "usePageTree" : "loadTree";
   if (form) {
     lines.push('import c_formModal from "@/components/local/c_formModal/index.vue";');
-    lines.push('import { createPage, loadTree, TABLE_CID, modalConfig } from "./data";');
+    lines.push(`import { createPage, ${treeImport}, TABLE_CID, modalConfig } from "./data";`);
     lines.push("");
     lines.push("// 表单弹窗引用");
     lines.push("const editModalRef = ref<InstanceType<typeof c_formModal>>();");
     lines.push("");
     lines.push("const Page = createPage(editModalRef);");
   } else {
-    lines.push('import { createPage, loadTree, TABLE_CID } from "./data";');
+    lines.push(`import { createPage, ${treeImport}, TABLE_CID } from "./data";`);
     lines.push("");
     lines.push("const Page = createPage();");
   }
@@ -157,24 +181,15 @@ function emitTreeListVue(doc, form) {
   lines.push("  page,");
   lines.push("  queryParam,");
   lines.push("  list,");
-  lines.push("  treeData,");
+  if (!latest) lines.push("  treeData,");
   lines.push("  queryItems,");
   lines.push("  columns,");
   lines.push("  toolbars,");
-  lines.push("  select,");
-  lines.push("  handleNodeClick,");
+  lines.push(selectBinding);
+  if (!latest) lines.push("  handleNodeClick,");
   lines.push("} = Page;");
   lines.push("");
-  lines.push("onMounted(() => {");
-  lines.push("  loadTree();");
-  lines.push("  select();");
-  lines.push("});");
-  lines.push("</script>");
-  lines.push("");
-  lines.push('<style scoped lang="scss">');
-  lines.push('@import "./index.scss";');
-  lines.push("</style>");
-  return lines.join("\n") + "\n";
+  lines.push(...latest ? helpers.emitListSearch(doc) : helpers.emitListMount(doc, true));
 }
 
 function emitTreeListScss() {
@@ -196,6 +211,7 @@ function emitTreeListScss() {
 // ─── record-form（TPL-RECORD-FORM.md 对齐） ───────────────────────────────
 
 function emitRecordFormItems(doc) {
+  const labelFormat = doc.renderRevision === CODEGEN_RENDER_REVISION ? ['    showColon: false,'] : [];
   const blocks = [];
   (doc.formSections || []).forEach((section, index) => {
     blocks.push([
@@ -203,7 +219,7 @@ function emitRecordFormItems(doc) {
       `    // @wl-scenario-section:${section.name}`,
       `    name: "divider${index + 1}",`,
       '    label: "",',
-      "    showColon: false,",
+      ...labelFormat,
       '    labelWidth: "0px",',
       "    span: 4,",
       `    componentVNode: () => h(c_spliterTitle, { title: ${qs(section.label)} }),`,
@@ -212,13 +228,14 @@ function emitRecordFormItems(doc) {
     for (const field of section.fields || []) {
       const lines = ["  {"];
       lines.push(`    label: ${qs(field.label)},`);
-      lines.push("    showColon: false,");
+      lines.push(...labelFormat);
       lines.push(`    name: ${qs(field.name)},`);
       lines.push(`    placeholder: ${qs(field.placeholder || `请输入${field.label}`)},`);
       if (field.type === "dict" && field.dictCode) {
         lines.push("    logicType: BusLogicDataType.dict,");
         lines.push(`    logicValue: ${qs(field.dictCode)},`);
       }
+      if (doc.generator?.revision === 5) lines.push(...require("./form-editor.cjs").fieldProps(doc, field));
       if (field.required) lines.push("    required: true,");
       lines.push("  },");
       blocks.push(lines.join("\n"));
@@ -227,8 +244,9 @@ function emitRecordFormItems(doc) {
   return blocks.join("\n");
 }
 
-function emitBottomPlainColumns(columns, cidConst) {
-  const blocks = ['  { type: "index", label: "序号", width: 60, align: "center" },'];
+function emitBottomPlainColumns(columns, cidConst, doc) {
+  const indexColumn = '  { type: "index", label: "序号", width: 60, align: "center" }';
+  const blocks = [doc.renderRevision === CODEGEN_RENDER_REVISION ? `${indexColumn},` : indexColumn];
   for (const item of columns || []) {
     blocks.push(
       [
@@ -246,7 +264,20 @@ function emitBottomPlainColumns(columns, cidConst) {
   return blocks.join("\n");
 }
 
-function emitRecordForm(doc, ctx) {
+function emitEditor(doc, ctx, helpers) {
+  const toggle = needsRequiredToggle(doc);
+  const editor = require("./form-editor.cjs");
+  const record = doc.pattern === "record-form";
+  const columns = record ? emitBottomPlainColumns(doc.subTables?.[0]?.columns, "BOTTOM_TABLE_CID", doc) : "";
+  return {
+    "data.ts": editor.emitData(doc, ctx, { helpers, columns, items: emitRecordFormItems(doc) }),
+    "index.vue": editor.emitVue(doc, toggle, helpers.text(doc.page)),
+    "index.scss": record ? emitRecordFormScss() : emitFormRouteScss(toggle),
+  };
+}
+
+function emitRecordForm(doc, ctx, helpers) {
+  if (doc.generator?.revision === 5) return emitEditor(doc, ctx, helpers);
   const mapping = (doc.features && doc.features.responseMapping) || {};
   const sub = (doc.subTables || [])[0] || { name: "detail", label: "明细", columns: [] };
   const queryItems = (doc.query || [])
@@ -255,7 +286,7 @@ function emitRecordForm(doc, ctx) {
         "  {",
         `    name: ${qs(item.name)},`,
         `    label: ${qs(item.label)},`,
-        "    showColon: false,",
+        ...(doc.renderRevision === CODEGEN_RENDER_REVISION ? ["    showColon: false,"] : []),
         `    placeholder: ${qs(item.placeholder || `请输入${item.label}`)},`,
         "  },",
       ].join("\n"),
@@ -364,7 +395,7 @@ function emitRecordForm(doc, ctx) {
     "/** 明细表格列配置 */",
     `/** @wl-scenario-subtable:${JSON.stringify({ name: sub.name, label: sub.label })} */`,
     "export const bottomTableColumns: TableColumnDesc<any>[] = defineColumns([",
-    emitBottomPlainColumns(sub.columns, "BOTTOM_TABLE_CID"),
+    emitBottomPlainColumns(sub.columns, "BOTTOM_TABLE_CID", doc),
     "] as any) as TableColumnDesc<any>[];",
   ].join("\n");
   return {
@@ -470,6 +501,7 @@ function needsRequiredToggle(doc) {
 }
 
 function emitFormRoute(doc, ctx, helpers) {
+  if (doc.generator?.revision === 5) return emitEditor(doc, ctx, helpers);
   const pageName = pascal(doc.resourceName || doc.pageAbbr || "Page");
   const toggle = needsRequiredToggle(doc);
   const dataTs = [
@@ -600,7 +632,7 @@ function emitFormRouteVue(doc, pageName, toggle) {
   lines.push("");
   lines.push("onMounted(() => {");
   lines.push("  const id = route.query.id as string;");
-  lines.push("  if (id) loadDetail(id);");
+  lines.push(doc.renderRevision === CODEGEN_RENDER_REVISION ? "  if (id) void loadDetail(id).catch(() => undefined);" : "  if (id) loadDetail(id);");
   lines.push("});");
   lines.push("</script>");
   lines.push("");
@@ -805,7 +837,7 @@ function emitChangeHistoryVue(doc, tabsComponent) {
     "onMounted(() => {",
     "  const id = route.query.id as string;",
     "  if (id) {",
-    "    loadHistoryList(id);",
+    doc.renderRevision === CODEGEN_RENDER_REVISION ? "    void loadHistoryList(id).catch(() => undefined);" : "    loadHistoryList(id);",
     "  } else {",
     '    ElMessage.warning("缺少业务主键，无法查询变更历史");',
     "  }",

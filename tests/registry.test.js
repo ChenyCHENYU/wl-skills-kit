@@ -14,9 +14,10 @@ describe("mcp/registry.js", () => {
 
   it("DESCRIPTORS / TOOLS / HANDLERS include five task observability tools", () => {
     expect(Array.isArray(reg.DESCRIPTORS)).toBe(true);
-    expect(reg.TOOLS.length).toBe(34);
-    expect(Object.keys(reg.HANDLERS).length).toBe(34);
-    expect(reg.DESCRIPTORS.length).toBe(reg.TOOLS.length);
+    const names = reg.TOOLS.map(tool => tool.name).sort();
+    expect(Object.keys(reg.HANDLERS).sort()).toEqual(names);
+    expect(reg.DESCRIPTORS.map(tool => tool.name).sort()).toEqual(names);
+    expect(names).toEqual(expect.arrayContaining(["wls_task", "wls_route", "wls_explain", "wls_status", "wls_doctor_host"]));
   });
 
   it("每个 TOOLS 项均有 name / description / inputSchema 三字段", () => {
@@ -139,14 +140,15 @@ describe("mcp/registry.js", () => {
   });
 });
 
-describe("Skill 计数（_registry.md 单一数据源）", () => {
-  it("✅ 启用 行数为 13", () => {
+describe("Skill 注册表", () => {
+  it("启用的 Skill 与任务映射中的精确 ID 一致", () => {
     const content = fs.readFileSync(
       path.join(ROOT, "files/.wl-skills/skills/_registry.md"),
       "utf8",
     );
-    const matches = content.match(/^\|\s*[\w-]+\s*\|\s*✅\s*启用\s*\|/gm) || [];
-    expect(matches.length).toBe(13);
+    const enabled = Array.from(content.matchAll(/^\|\s*([\w-]+)\s*\|\s*✅\s*启用\s*\|/gm), match => match[1]);
+    const mapping = require(path.join(ROOT, "files/.wl-skills/standards/task-map.json"));
+    expect(enabled.sort()).toEqual(Object.keys(mapping.skills).sort());
   });
 
   it("README.md 中的 N 个 AI Skill 与启用 Skill 数一致", () => {
@@ -169,7 +171,7 @@ describe("package.json", () => {
 
   it("作为 CLI-only 包不暴露会执行 init 的默认 main 入口", () => {
     expect(pkg.main).toBeUndefined();
-    expect(pkg.bin).toEqual({ "wl-skills": "bin/wl-skills.js" });
+    expect(pkg.bin).toEqual({ "wl-skills": "bin/wl-skills.js", "wl-page-check": "lib/page-codegen-check.js" });
   });
 
   it("description 包含与 version 一致的 vX.Y.Z", () => {

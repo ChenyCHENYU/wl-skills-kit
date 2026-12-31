@@ -58,12 +58,15 @@ export const useRecordForm = () => {
     },
     // 先校验，再构造接口允许的载荷；失败时保留输入，并恢复按钮状态。
     save: async () => {
-      if (page.loading || !(await formApi.validate().catch(() => false))) return;
+      if (page.loading || !(await formApi.validate().catch(() => false))) { return; }
       page.loading = true;
       try {
         const payload = { name: page.form.name, ...(page.form.id ? { id: page.form.id } : {}) };
-        if (page.form.id) await putAction(API_CONFIG.update, payload);
-        else await postAction(API_CONFIG.save, payload);
+        if (page.form.id) {
+          await putAction(API_CONFIG.update, payload);
+        } else {
+          await postAction(API_CONFIG.save, payload);
+        }
         ElMessage.success("保存成功");
       } finally { page.loading = false; }
     },
@@ -77,7 +80,7 @@ export const useRecordForm = () => {
 
 ```vue
 <template>
-  <div class="app-container app-page-container record-form-page" v-loading="page.loading">
+  <div v-loading="page.loading" class="app-container app-page-container record-form-page">
     <BaseForm v-bind="page.formApi.attrs" :form="page.form" :items="page.formItems" :columns="2" size="small" />
     <div class="page-toolbar">
       <el-button type="primary" size="small" :loading="page.loading" @click="page.save">保存</el-button>
@@ -92,8 +95,8 @@ import { useRecordForm } from "./data";
 const page = useRecordForm();
 const route = useRoute();
 onMounted(() => {
-  const id = route.query.id;
-  if (typeof id === "string" && id) void page.load(id);
+  const { id } = route.query;
+  if (typeof id === "string" && id) { void page.load(id); }
 });
 </script>
 <style scoped lang="scss">

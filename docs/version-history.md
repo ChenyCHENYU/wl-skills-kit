@@ -1,6 +1,6 @@
 # wl-skills-kit 版本记录
 
-本文面向使用者记录能力演进和升级影响。逐提交、逐修复的完整列表见根目录 [CHANGELOG.md](../CHANGELOG.md)。
+本文面向使用者记录能力演进和升级影响。逐提交、逐修复的完整列表见根目录 [CHANGELOG.md](../CHANGELOG.md)。下方命令用于理解各历史版本的迁移背景。升级当前项目请按 [使用指南](../files/.wl-skills/guides/usage.md#升级与清理) 更新本地依赖和入口。
 
 ## v2.26.0 — 公开集成协议与安装迁移事务化（2026-10-08）
 
@@ -169,16 +169,4 @@
 - Minor：增加 Skill、MCP、CLI、Schema 或新的可选门禁。
 - Major：改变安装结构、产物契约或默认安全行为。
 
-升级前建议运行：
-
-```bash
-pnpm dlx @agile-team/wl-skills-kit@latest update --dry-run
-pnpm dlx @agile-team/wl-skills-kit@latest diff
-```
-
-升级后建议运行：
-
-```bash
-wl-skills check
-wl-skills validate --typecheck
-```
+当前升级流程复用项目安装的版本。先更新依赖与锁文件，使用 `pnpm exec wl-skills update --dry-run` 检查受管变化，再更新入口。完成后运行 `check` 和项目适用的验证命令。

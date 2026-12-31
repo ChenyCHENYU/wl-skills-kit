@@ -39,9 +39,20 @@
       "type": "string",
       "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
     },
+    "stepId": { "type": "string", "minLength": 1 },
+    "planEventId": { "type": "string", "minLength": 1 },
     "eventId": {
       "type": "string",
       "minLength": 1
+    },
+    "evidenceBoundary": {
+      "type": "object",
+      "required": ["scope", "planEventId"],
+      "properties": {
+        "scope": { "type": "string", "minLength": 1 },
+        "planEventId": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
     },
     "recordedAt": {
       "type": "string",
@@ -472,9 +483,18 @@
               },
               "check": {
                 "type": "string"
-              }
+              },
+              "severity": { "enum": ["fatal", "error", "warning", "info"] },
+              "findingCount": { "type": "integer", "minimum": 0 },
+              "suggestion": { "type": "string" }
             },
             "additionalProperties": false
+          }
+        },
+        "pendingVerification": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
         "candidates": {
@@ -651,6 +671,9 @@
         "reason": {
           "type": "string"
         },
+        "severity": { "enum": ["fatal", "error", "warning", "info"] },
+        "findingCount": { "type": "integer", "minimum": 0 },
+        "suggestion": { "type": "string" },
         "evidencePaths": {
           "type": "array",
           "items": {

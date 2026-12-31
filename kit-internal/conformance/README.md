@@ -33,7 +33,17 @@ CLI 可独立运行不代表生成物无需宿主。kit 编译器输出导入 UI
 
 ## 技能发现与 MCP 调用
 
-`host-profiles.cjs` 是宿主名称、别名、发现目录、compact 入口和静态诊断的唯一来源；`project-integration.cjs` 消费该定义生成安装策略。gateway 的 name、description 与归属哈希必须有效，才可报告静态入口就绪。MCP 请求开关、配置文件和实际连接分开报告；文件存在不证明已配置本包服务，也不证明连接。
+Kit、UI、BD、Test 的 `init` 和 `update` 默认给支持项目 MCP 的已选客户端配置本包服务，未指定客户端的新项目选 Codex。增加客户端无需重复指定 `--mcp`。项目明确保存的 `mcp: false` 或 `mcpHosts` 范围继续生效。使用 `update --mcp` 恢复旧项目时，BD 仍按原预览和确认流程执行。四包共用 Codex 配置时，组合验收核对每一项服务的原文、路径以及最终卸载后的用户文件。
+
+### 独立项目与多包协同
+
+- npm 安装后，在实际工程根用本地 CLI 执行 `init --hosts codex,trae` 等命令。已有配置用 `update`。多包共用短入口，各自保留规则和归属。Design 自身没有 MCP 服务，不向其他包写入关闭选项。
+- 只想让某个包使用不同入口时，在已有 `wlSkills.packages.<包名>` 中设置 `hosts` 或 `mcp`，例如 `wlSkills.packages.kit.hosts`。单包 `mcpHosts` 和项目允许范围取交集。切换项目后重新判断适用范围。
+- 已有共享目录的 MCP 配置缺失或路径失效时，从个人工具执行 `workspace sync --project <目录>` 预览。恢复历史全局停用时明确带 `--mcp`。核对变更后用同一组参数追加 `--confirm --plan-hash <预览摘要>`。文件变化需要重新预览。保留用户手写服务项和明确的单包停用设置。
+- 仅用桌面端缓存时，Adapter 先核对 `inventory.mcpIntegration.externalSetup`。对支持 `skip-mcp` 的服务，未安装项目依赖时不生成悬空启动命令。项目中已有可用安装的情形仍按本地配置处理。
+- TRAE 可复用 `.agents/skills` 并按宿主设置启用项目 MCP。WorkBuddy 按需生成 `.codebuddy/skills`，通用模式用 `generic`。后两者不向项目猜写 MCP 配置，仍可通过 CLI 执行。对照 `test/suites/host-matrix.check.cjs` 核对支持范围。
+
+`host-catalog.cjs` 维护宿主名称、别名、发现目录、入口和 MCP 布局。`host-profiles.cjs` 解析宿主与项目策略，`project-integration.cjs` 生成安装计划。gateway 的 name、description 与归属哈希必须有效，才可报告静态入口就绪。MCP 请求开关、配置文件和实际连接分开报告；文件存在不证明已配置本包服务，也不证明连接。
 
 `mcp-config.cjs` 消费同一宿主定义的 `mcpLayout`，只产生项目级文件计划和本包服务项归属，不直接写文件。Kit、UI、BD、Test 的安装器将计划纳入原有预检、确认、锁、写前重检和失败回滚；更新、切换宿主、关闭 MCP 与卸载共用规划器。Codex 使用 TOML，ZCode、Kilo、Copilot 等按各自真实字段映射，不生成通用占位符或自动批准策略。没有已核实项目配置协议的宿主返回 `unsupported-manual`，Design 返回 `not-provided`。
 
@@ -128,7 +138,7 @@ node --test test/compatibility-runner.check.cjs
 
 同工具、同目标的复验按开始时间保留最新结果，旧检查晚结束不会覆盖较新的失败。跨进程开始时间相同时无法证明先后，保留并列证据并标记 `executionOrderUnverified`，任何失败仍显示失败，其余保持部分验证；不能按结束顺序任意挑选通过结果。
 
-每包安装 `.agents/skills/wl-skills-<包>/SKILL.md` 原生发现网关，并纳入自己的安装所有权。网关只转到所选 canonical Skill。`doctor-host` 只检查文件、入口和参考大小预算；`hostDiscovery`、模型阅读及 MCP 连接在没有宿主事件时仍为 `unverified`。不能凭目录存在、模型自述或静态诊断就承诺所有宿主一定触发。
+初始化时每包按宿主生成发现入口，通用路径为 `.agents/skills/wl-skills-<包>/SKILL.md`，并纳入自己的安装所有权。网关只转到所选 canonical Skill。`doctor-host` 只检查文件、入口和参考大小预算；`hostDiscovery`、模型阅读及 MCP 连接在没有宿主事件时仍为 `unverified`。不能凭目录存在、模型自述或静态诊断就承诺所有宿主一定触发。
 
 宿主路径和激活说明由 `host-profiles.cjs` 同源分发；模型名或编辑器名不代替具体宿主。安装器生成各宿主所需的薄网关，当前 ZCode 复用兼容的 `.agents` 入口，避免 `.zcode` 同名副本重复注入；既有双入口只诊断并提示人工核对，不自动删除用户内容。`notice.summary` 可直接显示包、版本、项目、目标、runId、规则与检查状态；`usageChain` 区分发现、读取、路由、执行和验证，`nextActions` 给出当前缺口及经过身份核对的本地命令。JSON 输出不会证明宿主已经展示这些信息。
 

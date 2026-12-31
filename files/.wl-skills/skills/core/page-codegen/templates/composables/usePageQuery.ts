@@ -73,25 +73,33 @@ export const usePageQuery = <Row, Query extends Record<string, unknown>>(
     }
     const currentSequence = ++sequence;
     const params = { ...query.value, ...options.fixedQuery?.() };
+    // 日期区间和多选项按提交时的数组取值，避免异步校验后发送另一组条件。
+    for (const [key, value] of Object.entries(params)) {
+      if (Array.isArray(value)) Object.assign(params, { [key]: [...value] });
+    }
+    let response: PageResponse<Row> | undefined;
     try {
       if (options.beforeSelect && !(await options.beforeSelect(params))) return;
       // 异步校验期间发生了新查询或清空时，旧查询不得继续请求。
       if (currentSequence !== sequence) return;
       options.loading?.(true);
-      const response = await options.request(params, { ...page.value });
-      if (currentSequence !== sequence) return response;
+      response = await options.request(params, { ...page.value });
+      if (currentSequence !== sequence) return;
       await applyResponse(response);
-      return response;
+    } catch (error) {
+      if (currentSequence === sequence) throw error;
     } finally {
       if (currentSequence === sequence) options.loading?.(false);
     }
+    // 更新回调也可能耗时。只有仍有效的查询才能让调用方继续提示或回填。
+    return currentSequence === sequence ? response : undefined;
   };
 
   // 删除后使用服务端最新总数回退，避免预估删除数量造成页码错误。
   const selectAfterDeletion = async () => {
     const expectedSequence = sequence + 1;
     const response = await select();
-    if (!response || sequence !== expectedSequence) return response;
+    if (!response || sequence !== expectedSequence) return;
     const lastPage = Math.max(1, Math.ceil(page.value.total / page.value.size));
     if (page.value.current <= lastPage) return response;
     page.value.current = lastPage;

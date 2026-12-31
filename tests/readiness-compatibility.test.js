@@ -14,7 +14,7 @@ const selected = "src/views/Example/index.vue";
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `wl-${key}-ready-`));
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({private: true, devDependencies: {[pkg.name]: pkg.version, vue: "^3.4.0"}}));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({private: true, devDependencies: {[pkg.name]: pkg.version, vue: "^3.4.0"}, wlSkills: {kit: {profile: "wl-jh"}}}));
   fs.mkdirSync(path.join(root, "node_modules/@agile-team"), {recursive: true});
   fs.symlinkSync(repo, path.join(root, "node_modules", pkg.name), "dir");
   fs.mkdirSync(path.dirname(path.join(root, selected)), {recursive: true});
@@ -83,7 +83,7 @@ test("legacy 与公开协议：真实版本漂移拒绝且 task/status/route/exp
   } finally {fs.rmSync(root, {recursive: true, force: true});}
 }, 20000);
 
-test("规则资产存在不能替代适用scope、无歧义与计划新鲜度", () => {
+test("激活使用包内正式规则，并检查适用 scope、歧义与计划新鲜度", () => {
   const root = fixture();
   try {
     for (const transport of ["legacy", "protocol"]) {
@@ -96,8 +96,10 @@ test("规则资产存在不能替代适用scope、无歧义与计划新鲜度", 
     fs.mkdirSync(owned, {recursive: true});
     for (const transport of ["legacy", "protocol"]) {
       const result = request(root, transport, "route", {task: "检查当前 Vue 代码", targets: [selected]});
-      readiness(result, false, "gap");
-      assert.ok((result.decision || result).missingInputs.length > 0);
+      readiness(result, key === "kit", key === "kit" ? "baseline" : "gap");
+      const inputs = (result.decision || result).missingInputs;
+      if (key === "kit") assert.deepEqual(inputs, []);
+      else assert.ok(inputs.length > 0);
     }
     fs.rmdirSync(owned);
     readiness(request(root, "legacy", "task", {task: "检查当前 Vue 代码", targets: [selected], runId: "freshness"}), true, "baseline");

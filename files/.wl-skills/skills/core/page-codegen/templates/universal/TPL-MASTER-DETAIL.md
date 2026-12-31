@@ -44,6 +44,7 @@ export const detailColumns = defineColumns([
   }
 ] satisfies TableColumnDesc<DetailRow>[]);
 
+/** 为当前页面分别维护主表选择和明细查询。 */
 export function createPage() {
   const masterTableRef = ref();
   const detailTableRef = ref();
@@ -181,7 +182,10 @@ import {
 const vm = createPage();
 const masterTableRef = toRef(vm, "masterTableRef");
 const detailTableRef = toRef(vm, "detailTableRef");
-onMounted(() => vm.master.select());
+onMounted(() => {
+  // 当前项目请求层已显示错误，首屏查询不再上报同一次失败。
+  void vm.master.select().catch(() => undefined);
+});
 </script>
 
 <style scoped lang="scss">

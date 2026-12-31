@@ -33,7 +33,7 @@ function run(cwd) {
 describe("doctor-ui: wl-skills-ui 接入检查", () => {
   it("未安装 wl-skills-ui 时报未安装", () => {
     const dir = makeDir();
-    w(dir, "package.json", "{}");
+    w(dir, "package.json", JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
     w(dir, "src/views/a/index.vue", "<template><div /></template>");
     const r = run(dir);
     expect(r.stdout).toMatch(/@agile-team\/wl-skills-ui/);
@@ -46,6 +46,7 @@ describe("doctor-ui: wl-skills-ui 接入检查", () => {
       "package.json",
       JSON.stringify({
         name: "x",
+        wlSkills: { kit: { profile: "wl-jh" } },
         dependencies: { "@agile-team/wl-skills-ui": "1", "@element-plus/icons-vue": "2" },
       }),
     );

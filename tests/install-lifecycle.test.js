@@ -265,7 +265,7 @@ process.on("exit", () => write(${JSON.stringify(counterPath)}, String(count)));\
     fs.writeFileSync(path.join(dir, rel), source);
     fs.mkdirSync(path.join(dir, ".clinerules"));
     fs.writeFileSync(path.join(dir, ".clinerules/team.md"), "keep me\n");
-    expect(run(dir, ["init", "--force"]).status).toBe(0);
+    expect(run(dir, ["init", "--force", "--kit-profile", "wl-jh"]).status).toBe(0);
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, ".wl-skills/state/kit/manifest.json")));
     expect(manifest.files[rel]).toBeUndefined();
     expect(manifest.references[rel]).toBe("identical");

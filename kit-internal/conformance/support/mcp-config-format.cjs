@@ -18,6 +18,11 @@ function lookup(value, segments) {
 }
 
 function document(text, format, label) {
+  // Gemini CLI strips comments and then uses JSON.parse. Other hosts also accept trailing commas.
+  if (label === ".gemini/settings.json") {
+    try { JSON.parse(jsoncParser().stripComments(text)); }
+    catch { throw new Error(".gemini/settings.json 格式无效。Gemini CLI 支持注释，请检查多余的末尾逗号等 JSON 语法问题。"); }
+  }
   if (format !== "toml") return jsonc().parseJsonc(text, label);
   try { return toml().parse(text, { integersAsBigInt: "asNeeded", maxDepth: 64 }); }
   catch (error) { throw new Error(`${label}: invalid TOML at line ${error.line || "?"}, column ${error.column || "?"}`); }

@@ -10,7 +10,7 @@ const {
 const { saveMenu } = require("../api/menuApi");
 const { resolveDomainId } = require("../menu/menu-support");
 const { writeBlockReason } = require("../write-guard");
-const { createPlanHash } = require("../../lib/plan-hash");
+const { backendPlanHash } = require("../../lib/plan-hash");
 const {
   blockedResult,
   completedResult,
@@ -19,8 +19,29 @@ const {
   validatePlanHash,
 } = require("../tool-result");
 
-function pageRecords(result) {
-  return result.data?.page?.records || result.data?.records || (Array.isArray(result.data) ? result.data : []);
+function pageRecords({ data }, complete = false) {
+  const page = data?.page ?? data;
+  const rows = Array.isArray(data) ? data : page?.records;
+  if (!Array.isArray(rows) || rows.some(item => !item || typeof item !== "object" || Array.isArray(item))) {
+    throw new Error("接口未返回有效 records 数组，无法确认现有数据。请检查接口响应后重试。");
+  }
+  if (complete && partialPage(page, rows.length)) {
+    throw new Error("接口只返回了部分数据，无法确认完整范围，请核对分页后重试。");
+  }
+  return rows;
+}
+
+function partialPage(page, count) {
+  return Number(page.pages) > 1 || Number(page.total) > count || Number(page.current) > 1;
+}
+
+async function existingRoles(config) {
+  const query = await queryRoleList({ size: 999 }, config);
+  if (!query.ok) throw new Error(`查询现有角色失败: ${query.error}`);
+  const records = pageRecords(query, true);
+  if (records.some(role => !role.code)) throw new Error("角色记录缺少 code，无法核对已有角色。");
+  requireUnique(records, "code");
+  return records.map(slimRole).sort((a, b) => String(a.code).localeCompare(String(b.code)));
 }
 
 async function resolvePermissionDomain(config) {
@@ -44,11 +65,12 @@ function stableAssignableMenus(records) {
     .sort((left, right) => left.id.localeCompare(right.id));
 }
 
-function formatTable(rows, keys, headers) {
+function formatTable(rows, keys, headers, preview = false) {
   const successCount = rows.filter((row) => row.status.startsWith("✅")).length;
   const skipCount = rows.filter((row) => row.status.startsWith("⏭")).length;
   const lines = [
-    `操作完成：成功 ${successCount} 条，跳过 ${skipCount} 条，失败 ${rows.length - successCount - skipCount} 条`, "",
+    preview ? `预览：待创建 ${rows.length - skipCount} 条，跳过 ${skipCount} 条，尚未写入`
+      : `操作完成：成功 ${successCount} 条，跳过 ${skipCount} 条，失败 ${rows.length - successCount - skipCount} 条`, "",
     `| ${headers.join(" | ")} |`, `|${headers.map(() => "---").join("|")}|`,
   ];
   for (const row of rows) lines.push(`| ${keys.map((key) => row[key]).join(" | ")} |`);
@@ -62,18 +84,33 @@ function slimRole(role) {
 async function handleRoleQuery(args = {}, config) {
   const result = await queryRoleList(args, config);
   if (!result.ok) return blockedResult(`查询角色失败: ${result.error} (code: ${result.code})`, "query-failed", { mode: "query" });
-  const page = result.data?.page || {};
-  const roles = pageRecords(result).map(slimRole);
-  const text = roles.length === 0
-    ? "✅ 角色查询成功，当前应用暂无角色数据"
-    : `✅ 角色查询成功，当前页 ${roles.length} 条 / 共 ${page.total} 条（current=${page.current}, pages=${page.pages}）\n\n${JSON.stringify(roles, null, 2)}`;
+  const page = result.data?.page ?? result.data;
+  let roles;
+  try {
+    roles = pageRecords(result).map(slimRole);
+    if (roles.some(role => !role.code || !role.roleName)) throw new Error("角色记录缺少 code 或 roleName，无法确认查询结果。");
+  }
+  catch (error) { return blockedResult(error.message, "query-failed", { mode: "query" }); }
+  const text = formatRoleQuery(roles, page);
   return toolResult(text, { ok: true, state: "completed", mode: "query", count: roles.length, items: roles });
+}
+
+function formatRoleQuery(roles, page) {
+  return roles.length === 0
+    ? Number(page.total) > 0 ? "当前页没有角色，请核对分页范围。" : "✅ 角色查询成功，当前应用暂无角色数据"
+    : `✅ 角色查询成功，当前页 ${roles.length} 条 / 共 ${page.total ?? roles.length} 条（current=${page.current ?? 1}, pages=${page.pages ?? 1}）\n\n${JSON.stringify(roles, null, 2)}`;
 }
 
 function validateRoleItems(items) {
   if (!Array.isArray(items) || items.length === 0) throw new Error("参数错误：items 必须是非空数组");
   const invalid = items.find((item) => !item.roleName || !item.code);
   if (invalid) throw new Error("roleName 与 code 必填");
+  requireUnique(items, "code");
+}
+
+function requireUnique(items, key) {
+  const values = items.map(item => String(item[key] ?? "").trim());
+  if (values.includes("") || new Set(values).size !== items.length) throw new Error(`${key} 不能为空或重复，请核对所选对象。`);
 }
 
 function roleActions(items, existingCodes) {
@@ -87,12 +124,22 @@ function roleActions(items, existingCodes) {
 
 async function buildRolePlan(args, config) {
   validateRoleItems(args.items);
-  const query = await queryRoleList({ size: 999 }, config);
-  if (!query.ok) throw new Error(`查询现有角色失败: ${query.error}`);
-  const remoteRoles = pageRecords(query);
+  const remoteRoles = await existingRoles(config);
   const actions = roleActions(args.items, new Set(remoteRoles.map((role) => role.code)));
   const value = { schemaVersion: 1, sysAppNo: config.sysAppNo || "", items: args.items, remoteRoles };
-  return { ...value, actions, planHash: createPlanHash("role-upsert", value) };
+  return creationPlan(value, actions, remoteRoles, "code", backendPlanHash("role-upsert", value, config));
+}
+
+function creationPlan(value, actions, existing, key, planHash) {
+  const index = new Map(existing.map(item => [item[key], item]));
+  const conflict = actions.find((item, i) => item.action === "skip" && !matchesCreation(value, key, item, index.get(item[key]), i));
+  if (conflict) throw new Error(`已有记录 ${conflict[key]} 的名称、归属或字段与要求不一致，请核对后重新预览。`);
+  return { ...value, actions, planHash, unchanged: actions.every(item => item.action === "skip") };
+}
+
+function creationPreview(plan, text) {
+  const guidance = plan.unchanged ? "现有记录已符合要求，无需写入。" : "确认后携带相同 planHash 并传 confirmApply: true。";
+  return previewResult(`${text}\n\nplanHash: ${plan.planHash}\n${guidance}`, plan, { actions: plan.actions, unchanged: plan.unchanged });
 }
 
 function formatRolePreview(plan) {
@@ -100,7 +147,7 @@ function formatRolePreview(plan) {
     roleName: action.roleName, code: action.code,
     status: action.action === "skip" ? "⏭ 已存在（跳过）" : "待创建",
   }));
-  return `${formatTable(rows, ["roleName", "code", "status"], ["角色名", "code", "状态"])}\n\nplanHash: ${plan.planHash}\n确认后携带相同 planHash 并传 confirmApply: true。`;
+  return formatTable(rows, ["roleName", "code", "status"], ["角色名", "code", "状态"], true);
 }
 
 async function executeRolePlan(plan, config) {
@@ -131,13 +178,45 @@ async function handleRoleUpsert(args = {}, config) {
   } catch (error) {
     return blockedResult(error.message, "blocked", { mode: args.confirmApply === true ? "apply" : "preview" });
   }
-  if (args.confirmApply !== true) return previewResult(formatRolePreview(plan), plan, { actions: plan.actions });
+  if (args.confirmApply !== true) return creationPreview(plan, formatRolePreview(plan));
   const stale = validatePlanHash(args, plan);
   if (stale) return stale;
   const results = await executeRolePlan(plan, config);
   const text = formatTable(results, ["roleName", "code", "status"], ["角色名", "code", "状态"]);
-  const response = completedResult(text, { planHash: plan.planHash, results });
-  return results.every((item) => item.ok) ? response : partialResult(response);
+  return verifiedCreation(plan, results, text, () => existingRoles(config), "code");
+}
+
+function sameApplication(item, config) {
+  return !item.sysAppNo || !config.sysAppNo || String(item.sysAppNo) === String(config.sysAppNo);
+}
+
+function matchesCreation(plan, key, item, actual, index) {
+  if (!actual || actual.id == null || !String(actual.id).trim()) return false;
+  if (!sameApplication(actual, plan)) return false;
+  if (key === "code") return actual.roleName === item.roleName;
+  if (actual.parentId != null && String(actual.parentId) !== String(plan.parentId)) return false;
+  const requested = plan.items[index];
+  return actual.menuName === item.menuName && ["icon", "orderNum", "useCache"].every(field =>
+    requested[field] == null || String(actual[field]) === String(requested[field]));
+}
+
+async function verifiedCreation(plan, results, text, read, key) {
+  const facts = { planHash: plan.planHash, results };
+  if (!results.every(item => item.ok)) return partialResult(completedResult(text, facts));
+  let verification;
+  try {
+    const rows = await read();
+    requireUnique(rows, key);
+    const index = new Map(rows.map(item => [item[key], item]));
+    const mismatches = plan.actions.filter((item, i) => !matchesCreation(plan, key, item, index.get(item[key]), i)).map(item => item[key]);
+    verification = { checked: true, passed: !mismatches.length, mismatches };
+  } catch {
+    verification = { checked: false, passed: false };
+  }
+  const detail = verification.checked ? "已回查，以下标识的对象缺失、归属或字段不一致：" + verification.mismatches.join("、") : "未取得完整回查结果";
+  const message = verification.passed ? "已回查，标识与名称一致。" : `${detail}。请核对平台记录，勿重复提交。`;
+  const response = completedResult(text + "\n\n" + message, { ...facts, verification });
+  return verification.passed ? response : partialResult(response);
 }
 
 function partialResult(result) {
@@ -156,10 +235,19 @@ async function buildRoleAssignmentPlan(args, config) {
   const domainId = await resolvePermissionDomain(config);
   const query = await queryAssignableMenus(config, domainId);
   if (!query.ok) throw new Error(`查询可授权菜单失败: ${query.error}`);
-  const value = { schemaVersion: 1, sysAppNo: config.sysAppNo || "", roleId: args.roleId,
-    domainId, menuIds: [...args.menuIds].sort(), assignableMenus: stableAssignableMenus(pageRecords(query)) };
+  const assignableMenus = stableAssignableMenus(pageRecords(query, true));
+  requireUnique(assignableMenus, "id");
+  const ids = new Set(assignableMenus.map(item => item.id));
+  if (args.menuIds.some(id => !id || id.includes(",") || !ids.has(id)) || new Set(args.menuIds).size !== args.menuIds.length) {
+    throw new Error("菜单编号未知或重复，请先查询可授权菜单并核对完整保留集合。");
+  }
+  const matched = (await existingRoles(config)).filter(role => role.id != null && String(role.id) === args.roleId);
+  if (matched.length !== 1) throw new Error("无法唯一确定目标角色，请先查询角色并核对编号。");
+  if (!sameApplication(matched[0], config)) throw new Error("目标角色不属于当前应用，请先核对角色编号。");
+  const value = { schemaVersion: 1, sysAppNo: config.sysAppNo || "", roleId: args.roleId, role: matched[0],
+    domainId, menuIds: [...args.menuIds].sort(), assignableMenus, source: query.source };
   return { ...value, assignableSource: query.source, fallbackUsed: query.fallbackUsed,
-    planHash: createPlanHash("role-menu-assignment", value) };
+    planHash: backendPlanHash("role-menu-assignment", value, config) };
 }
 
 async function handleRoleAssignMenus(args = {}, config) {
@@ -185,9 +273,10 @@ async function handleRoleAssignMenus(args = {}, config) {
   });
   const stale = validatePlanHash(args, plan);
   if (stale) return stale;
-  const saved = await saveRoleMenus({ domainId: plan.domainId, roleId: args.roleId, menuIds: args.menuIds.join(",") }, config);
+  const saved = await saveRoleMenus({ domainId: plan.domainId, roleId: args.roleId, menuIds: plan.menuIds.join(",") }, config);
   if (!saved.ok) return blockedResult(`角色授权失败: ${saved.error} (code: ${saved.code})`, "apply-failed", { mode: "apply" });
-  return completedResult(`✅ 角色授权成功（domainId=${plan.domainId}，roleId=${args.roleId}，已分配 ${args.menuIds.length} 个菜单/动作）`, {
+  return completedResult(`已提交角色授权（domainId=${plan.domainId}，roleId=${args.roleId}，共 ${args.menuIds.length} 个菜单/动作）。当前接口不提供角色授权结果回读，请在平台核对实际授权集合。`, {
+    verification: { checked: false, passed: false },
     planHash: plan.planHash,
     domainId: plan.domainId,
     source: plan.assignableSource,
@@ -204,7 +293,9 @@ async function handleAssignableMenusQuery(_args, config) {
   }
   const result = await queryAssignableMenus(config, domainId);
   if (!result.ok) return blockedResult(`查询可授权菜单失败: ${result.error} (code: ${result.code})`, "query-failed", { mode: "query" });
-  const records = pageRecords(result);
+  let records;
+  try { records = pageRecords(result); }
+  catch (error) { return blockedResult(error.message, "query-failed", { mode: "query" }); }
   const fallbackNote = result.fallbackUsed
     ? `\n\n⚠️ 主可授权菜单接口不可用，已回退到 domainId=${domainId} 的完整域菜单树。`
     : "";
@@ -222,7 +313,7 @@ function slimAction(action) {
 async function queryActions(menuId, config) {
   const result = await queryMenuChildren(menuId, config);
   if (!result.ok) throw new Error(`查询子菜单失败: ${result.error} (code: ${result.code})`);
-  return pageRecords(result).filter((item) => item.type === "A");
+  return pageRecords(result, true).filter((item) => item.type === "A");
 }
 
 async function handleActionQuery(args = {}, config) {
@@ -242,6 +333,7 @@ function validateActionItems(args) {
   if (!args.parentId) throw new Error("参数错误：parentId 必填（页面菜单 id）");
   if (!Array.isArray(args.items) || args.items.length === 0) throw new Error("参数错误：items 必须是非空数组");
   if (args.items.some((item) => !item.menuName || !item.permission)) throw new Error("menuName 与 permission 必填");
+  requireUnique(args.items, "permission");
 }
 
 function actionBody(item, parentId, config) {
@@ -253,11 +345,12 @@ function actionBody(item, parentId, config) {
 async function buildActionPlan(args, config) {
   validateActionItems(args);
   const remoteActions = await queryActions(args.parentId, config);
+  requireUnique(remoteActions, "permission");
   const existing = new Set(remoteActions.map((item) => item.permission));
   const actions = args.items.map((item) => ({ action: existing.has(item.permission) ? "skip" : "create",
     menuName: item.menuName, permission: item.permission, body: actionBody(item, args.parentId, config) }));
   const value = { schemaVersion: 1, sysAppNo: config.sysAppNo || "", parentId: args.parentId, items: args.items, remoteActions };
-  return { ...value, actions, planHash: createPlanHash("action-upsert", value) };
+  return creationPlan(value, actions, remoteActions, "permission", backendPlanHash("action-upsert", value, config));
 }
 
 function actionRows(actions, preview) {
@@ -296,15 +389,13 @@ async function handleActionUpsert(args = {}, config) {
   }
   if (args.confirmApply !== true) {
     const rows = actionRows(plan.actions, true);
-    const text = `${formatTable(rows, ["menuName", "permission", "status"], ["动作名", "权限码", "状态"])}\n\nplanHash: ${plan.planHash}\n确认后携带相同 planHash 并传 confirmApply: true。`;
-    return previewResult(text, plan, { actions: plan.actions });
+    return creationPreview(plan, formatTable(rows, ["menuName", "permission", "status"], ["动作名", "权限码", "状态"], true));
   }
   const stale = validatePlanHash(args, plan);
   if (stale) return stale;
   const results = await executeActionPlan(plan, config);
   const text = formatTable(results, ["menuName", "permission", "status"], ["动作名", "权限码", "状态"]);
-  const response = completedResult(text, { planHash: plan.planHash, results });
-  return results.every((item) => item.ok) ? response : partialResult(response);
+  return verifiedCreation(plan, results, text, () => queryActions(plan.parentId, config), "permission");
 }
 
 module.exports = {

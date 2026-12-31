@@ -1,10 +1,11 @@
 {
   "name": "@agile-team/wl-skills-kit",
-  "version": "2.33.5",
-  "description": "AI Skill 模板包 v2.33.5 — 14 条编码规范 + 13 个 AI Skill + 34 个 MCP Tool，独立 API 契约与前后端严格兼容",
+  "version": "2.36.2",
+  "description": "AI Skill 模板包 v2.36.2 — 14 条编码规范 + 14 个 AI Skill + 40 个 MCP Tool，独立 API 契约与前后端严格兼容",
   "packageManager": "pnpm@11.5.3",
   "bin": {
-    "wl-skills": "bin/wl-skills.js"
+    "wl-skills": "bin/wl-skills.js",
+    "wl-page-check": "lib/page-codegen-check.js"
   },
   "files": [
     "assets/",
@@ -12,6 +13,7 @@
     "files/",
     "lib/",
     "mcp/",
+    "profiles/",
     "docs/",
     "README.md",
     "CHANGELOG.md"
@@ -111,7 +113,7 @@
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",
-    "semver": "7.8.4",
+    "semver": "7.8.6",
     "write-excel-file": "^4.1.1",
     "ajv": "8.20.0"
   }

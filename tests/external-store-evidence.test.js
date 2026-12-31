@@ -12,9 +12,9 @@ test("Kit workspace store preserves actual checker file freshness without siblin
   const physical = path.join(temporary, "workspace/node_modules/.pnpm/kit-fixture/node_modules/@agile-team/wl-skills-kit");
   try {
     fs.mkdirSync(project, { recursive: true });fs.mkdirSync(physical, { recursive: true });
-    for (const file of ["bin", "lib", "files", "mcp", "package.json"]) fs.cpSync(path.join(repo, file), path.join(physical, file), { recursive: true });
+    for (const file of ["bin", "lib", "files", "mcp", "profiles", "package.json"]) fs.cpSync(path.join(repo, file), path.join(physical, file), { recursive: true });
     const pkg = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8"));
-    fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ private: true, devDependencies: { [pkg.name]: pkg.version, vue: "^3.4.0" } }));
+    fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ private: true, devDependencies: { [pkg.name]: pkg.version, vue: "^3.4.0" }, wlSkills: { kit: { profile: "wl-jh" } } }));
     const logical = path.join(project, "node_modules", pkg.name);
     fs.mkdirSync(path.dirname(logical), { recursive: true });fs.symlinkSync(path.relative(path.dirname(logical), physical), logical, "dir");
     fs.mkdirSync(path.join(project, "src/views/Demo"), { recursive: true });

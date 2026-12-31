@@ -146,7 +146,7 @@ test("optional Gate snapshot uses the common source without requiring Gate or ot
   const f = get("gate");
   assert.equal(f.manifest.distributionProfile, "gate");
   assert.equal(f.manifest.sourceRevision, JSON.parse(fs.readFileSync(path.resolve(__dirname, "../support/shared-support-manifest.json"))).sourceRevision);
-  assert.equal(Object.keys(f.manifest.distributionFiles).length, 40);
+  assert.deepEqual(Object.keys(f.manifest.distributionFiles).sort(), Object.keys(require("../support/shared-distribution.cjs").distributionFiles("gate")).sort());
   assert.ok(Object.keys(f.manifest.distributionFiles).every(name => name.startsWith("lib/shared-support/")));
   assert.equal(fs.existsSync(path.join(f.repo, "scripts/compatibility-check.cjs")), false);
   const result = f.check();

@@ -16,6 +16,7 @@ vi.setConfig({ testTimeout: 30000 });
 
 function runCli(args, opts = {}) {
   if (["init", "update"].includes(args[0])) args = [...args, "--integration", "expanded", "--hosts", "all", "--mcp"];
+  if (args[0] === "init") args = [...args, "--kit-profile", "wl-jh"];
   return spawnSync("node", [CLI, ...args], {
     cwd: opts.cwd || os.tmpdir(),
     encoding: "utf8",
@@ -39,6 +40,7 @@ function makeLegacyEnvProject() {
     path.join(dir, "package.json"),
     JSON.stringify({
       name: "legacy-safe",
+      wlSkills: { kit: { profile: "wl-jh" } },
       scripts: { dev: "vite --mode dev -- --module=safe" },
       devDependencies: { vite: "4.4.9", typescript: "^4.5.4" },
     }),
@@ -195,6 +197,7 @@ describe("CLI 参数防护（A1）", () => {
 
   it("check 应识别包生成的 node 直调 pre-commit hook", () => {
     const dir = makeIsolatedDir();
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
     const huskyDir = path.join(dir, ".husky");
     fs.mkdirSync(huskyDir, { recursive: true });
     fs.writeFileSync(
@@ -211,6 +214,7 @@ describe("CLI 参数防护（A1）", () => {
 
   it("check 不应把注释中的 pre-commit 命令当成有效配置", () => {
     const dir = makeIsolatedDir();
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
     const huskyDir = path.join(dir, ".husky");
     fs.mkdirSync(huskyDir, { recursive: true });
     fs.writeFileSync(
@@ -226,6 +230,7 @@ describe("CLI 参数防护（A1）", () => {
 
   it("check 应识别 .wl-skills/config/kit-sync.local.json", () => {
     const dir = makeIsolatedDir();
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
     const envDir = path.join(dir, ".wl-skills", "skills", "sync");
     fs.mkdirSync(envDir, { recursive: true });
     fs.writeFileSync(
@@ -242,6 +247,7 @@ describe("CLI 参数防护（A1）", () => {
 
   it("check 应识别新版 token 占位值", () => {
     const dir = makeIsolatedDir();
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ wlSkills: { kit: { profile: "wl-jh" } } }));
     const envDir = path.join(dir, ".wl-skills", "skills", "sync");
     fs.mkdirSync(envDir, { recursive: true });
     fs.writeFileSync(
@@ -523,7 +529,7 @@ describe("CLI doctor-ui", () => {
   it("returns machine-readable checks when requested and preserves a failed exit code", () => {
     const cwd = makeIsolatedDir();
     try {
-      fs.writeFileSync(path.join(cwd, "package.json"), '{"name":"ui-diagnostics-fixture"}');
+      fs.writeFileSync(path.join(cwd, "package.json"), '{"name":"ui-diagnostics-fixture","wlSkills":{"kit":{"profile":"wl-jh"}}}');
       const result = runCli(["doctor-ui", "--json"], { cwd });
       const report = JSON.parse(result.stdout);
       expect(result.status).toBe(1);
@@ -648,6 +654,7 @@ describe("CLI component", () => {
     fs.writeFileSync(
       path.join(dir, "package.json"),
       JSON.stringify({
+        wlSkills: { kit: { profile: "wl-jh" } },
         dependencies: {
           vue: "3.2.0",
           "vue-router": "4.0.0",

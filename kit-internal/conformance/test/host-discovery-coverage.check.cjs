@@ -104,3 +104,109 @@ test("an untracked alternative gateway blocks readiness even with one verified p
   assert.deepEqual(report.discoveryCoverage.readyEntries,[]);
   assert.deepEqual(report.discoveryCoverage.needsReview,["kit"]);
 });
+
+test("aggregate diagnostics show local projects without activating, inheriting or following links", t => {
+  const root = fixture(t);
+  const deps = JSON.stringify({dependencies:{vue:"3.5.0","@agile-team/wl-skills-kit":"1.0.0"}});
+  write(root,"frontend/package.json",deps);
+  write(root,"unrelated/sub/package.json",deps);
+  write(root,"node_modules/ignored/package.json",deps);
+  write(root,"mobile/package.json",JSON.stringify({dependencies:{vue:"3.5.0","@dcloudio/uni-app":"3.0.1","@agile-team/wl-skills-kit":"1.0.0"}}));
+  fs.symlinkSync(path.join(root,"frontend"),path.join(root,"linked"));
+  const before = fs.readdirSync(root, { recursive:true });
+  const report = diagnose(root);
+  assert.deepEqual(report.childProjects.projects.map(project => project.directory),["frontend"]);
+  assert.equal(report.childProjects.projects[0].packages[0].connection,"unverified");
+  assert.equal(report.entryReadiness,"not-applicable");
+  assert.match(formatHostDiagnostic(report),/frontend/);
+  assert.deepEqual(fs.readdirSync(root,{ recursive:true }),before);
+});
+
+test("Gemini skill discovery is independent from optional GEMINI.md and blocked or duplicate skills remain visible", t => {
+  const root = fixture(t), name = "@agile-team/wl-skills-kit";
+  write(root,"package.json",JSON.stringify({devDependencies:{[name]:"1.0.0"}, wlSkills:{hosts:["gemini","codex"],mcp:true,mcpHosts:["codex"]}}));
+  gateway(root,"kit");track(root,"kit");
+  const shared = ".agents/skills/wl-skills-kit/SKILL.md";
+  const inspect = (host = "gemini") => doctorHost({projectRoot:root,packageName:name,packageVersion:"1.0.0",host,skillPaths:[shared],gatewayPath:shared});
+  const before = inspect();
+  assert.equal(before.entryReadiness,"ready");
+  assert.equal(before.instructionReadiness,"optional");
+  assert.equal(before.hostDiscovery,"unverified");
+  assert.equal(before.mcpConfiguration.status,"not-requested");
+  assert.ok(before.nextActions.some(a => a.code === "mcp-out-of-scope"));
+  assert.ok(!before.nextActions.some(a => a.code === "sync-instruction-entries"));
+  assert.equal(inspect("gemini-3").gateway,null);
+  assert.equal(inspect("claude").gateway.status,"missing");
+  gateway(root,"kit",undefined,".claude");track(root,"kit",".claude");
+  assert.match(inspect("claude").gateway.path,/^\.claude\//);
+  const settings = ".gemini/settings.json";
+  for(const config of ['{"skills":{"disabled":["wl-skills-kit"]}}','{"skills":{"enabled":false}}','{"skills":{"enabled":true,}}','{"skills":{"disabled":"bad"}}']){
+    write(root,settings,config);
+    const report = inspect();
+    assert.equal(report.entryReadiness,"incomplete");
+    assert.ok(report.discoveryCoverage.needsReview.includes("kit"));
+    assert.ok(!report.discoveryCoverage.readyEntries.includes("kit"));
+    assert.match(report.nextActions[0].code,/project-skill-disabled|review-skill-settings/);
+    assert.equal(fs.readFileSync(path.join(root,settings),"utf8"),config);
+    assert.equal(inspect("codex").entryReadiness,"ready");
+  }
+  write(root,settings,'{ /* team */ "skills":{"disabled":["wl-skills-ui"]}}');
+  assert.equal(inspect().entryReadiness,"ready");
+  gateway(root,"kit",undefined,".gemini");
+  assert.ok(inspect().nextActions.some(a => a.code === "duplicate-host-gateway"));
+  assert.equal(inspect().gateway.path,shared);
+  assert.equal(fs.existsSync(path.join(root,"GEMINI.md")),false);
+});
+
+test("TRAE reports native shadowing of a shared skill without copying or changing either gateway", t => {
+  const root = fixture(t), name = "@agile-team/wl-skills-kit";
+  write(root, "package.json", JSON.stringify({ devDependencies: { [name]: "1.0.0" }, wlSkills: { hosts: ["trae"] } }));
+  gateway(root, "kit"); track(root, "kit");
+  const shared = ".agents/skills/wl-skills-kit/SKILL.md";
+  const inspect = () => doctorHost({ projectRoot: root, packageName: name, packageVersion: "1.0.0", host: "trae-cn", skillPaths: [shared] });
+  const before = inspect();
+  assert.equal(before.gateway.path, shared);
+  assert.equal(before.mcpConfiguration.status, "missing");
+  assert.deepEqual(before.mcpConfiguration.files, [".trae/mcp.json"]);
+  gateway(root, "kit", "人工维护的自定义同名技能", ".trae");
+  const userFile = ".trae/skills/wl-skills-kit/SKILL.md";
+  const original = fs.readFileSync(path.join(root, userFile), "utf8");
+  const report = inspect();
+  assert.equal(report.gateway.path, userFile);
+  assert.equal(report.entryReadiness, "incomplete");
+  assert.ok(report.nextActions.some(action => action.code === "duplicate-host-gateway" && action.message.includes("TRAE")));
+  assert.equal(report.hostDiscovery, "unverified");
+  assert.equal(fs.readFileSync(path.join(root, userFile), "utf8"), original);
+  assert.equal(fs.existsSync(path.join(root, ".trae/rules")), false);
+});
+
+test("WorkBuddy and generic skills use distinct sources and manual MCP honors project opt-out", t => {
+  const folder = fixture(t), root = fs.realpathSync(folder), name = "@agile-team/wl-skills-kit";
+  const config = mcp => write(root, "package.json", JSON.stringify({ devDependencies: { [name]: "1.0.0" }, wlSkills: { hosts: ["workbuddy", "generic"], mcp } }));
+  const inspect = host => doctorHost({ projectRoot: root, packageName: name, packageVersion: "1.0.0", host, skillPaths: ["AGENTS.md"] });
+  config(true);
+  write(root, "AGENTS.md", "<!-- wl-skills-kit:begin -->\nKit task\n<!-- wl-skills-kit:end -->");
+  gateway(root, "kit"); track(root, "kit");
+  assert.equal(inspect("generic").entryReadiness, "ready");
+  assert.equal(inspect("workbuddy").entryReadiness, "incomplete");
+  gateway(root, "kit", undefined, ".codebuddy"); track(root, "kit", ".codebuddy");
+  assert.equal(inspect("workbuddy").mcpConfiguration.manual, undefined);
+  write(root, "node_modules/" + name + "/package.json", JSON.stringify({ name, version: "1.0.0" }));
+  const server = "node_modules/" + name + "/mcp/server.js";
+  write(root, server, "throw new Error('doctor must never execute a project server')");
+  for (const host of ["workbuddy-desktop", "generic"]) {
+    const report = inspect(host);
+    assert.equal(report.entryReadiness, "ready");
+    assert.equal(report.mcpConfiguration.status, "unsupported-manual");
+    assert.equal(report.mcpConnection, "unverified");
+    assert.deepEqual(report.mcpConfiguration.manual, { command: "node", args: [path.join(root, server)], env: { WL_PROJECT_ROOT: root } });
+    assert.ok(report.nextActions.some(a => a.code === "configure-host-mcp-manually"));
+    assert.match(formatHostDiagnostic(report), /手动配置示例/u);
+  }
+  config(false);
+  const disabled = inspect("workbuddy");
+  assert.equal(disabled.mcpConfiguration.manual, undefined);
+  assert.ok(!disabled.nextActions.some(a => a.code === "configure-host-mcp-manually"));
+  assert.equal(fs.existsSync(path.join(root, ".codebuddy/mcp.json")), false);
+  assert.equal(fs.existsSync(path.join(root, ".mcp.json")), false);
+});

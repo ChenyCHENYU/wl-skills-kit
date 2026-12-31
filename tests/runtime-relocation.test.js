@@ -14,7 +14,7 @@ function fixture() {
   fixtures.push(base);
   const project = path.join(base, "project");
   fs.mkdirSync(path.join(project, "src/views/Demo"), { recursive: true });
-  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ private: true, devDependencies: { [pkg.name]: pkg.version, vue: "^3.4.0" } }));
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ private: true, devDependencies: { [pkg.name]: pkg.version, vue: "^3.4.0" }, wlSkills: { kit: { profile: "wl-jh" } } }));
   fs.writeFileSync(path.join(project, "src/views/Demo/index.vue"), "<template><div>Demo</div></template>\n");
   return { base, project };
 }
@@ -24,7 +24,7 @@ test("moving a same-version executor cache makes historical evidence stale witho
   const { base, project } = fixture();
   const runnerA = path.join(base, "runner-a");
   fs.mkdirSync(runnerA);
-  for (const item of ["lib", "files", "bin", "package.json"]) fs.cpSync(path.join(repo, item), path.join(runnerA, item), { recursive: true });
+  for (const item of ["lib", "profiles", "files", "bin", "package.json"]) fs.cpSync(path.join(repo, item), path.join(runnerA, item), { recursive: true });
   const oldRuntime = require(path.join(runnerA, "lib/task-integration.js"));
   const runId = "cache-relocation";
   const planned = oldRuntime.runTaskAction("task", { projectRoot: project, task: "检查当前 Vue 代码", targets: ["src/views/Demo/index.vue"], runId });

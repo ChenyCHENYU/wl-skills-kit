@@ -54,6 +54,7 @@ describe("page-codegen 与 wl-skills-ui 闭环契约", () => {
         compileScript(dataResult.descriptor, { id: `flat-data-${name}` })
       ).not.toThrow();
       const vue = source.match(/```vue\n([\s\S]*?)```/)[1];
+      expect(vue).toMatch(/onMounted\(\(\) => \{\s*(?:\/\/[^\n]*\n\s*)?void vm\.(?:master\.select|select|initialize)\(\)\.catch\(\(\) => undefined\);\s*\}\);/);
       const { descriptor, errors } = parse(vue);
       expect(errors).toEqual([]);
       const script = compileScript(descriptor, { id: `flat-view-${name}` });

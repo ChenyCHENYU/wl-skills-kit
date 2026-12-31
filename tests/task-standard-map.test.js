@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 const { decideTask, taskCatalog } = require("../lib/task-integration.js");
 const mapping = require("../files/.wl-skills/standards/task-map.json");
+const writeChecks = ["backend-preview", "backend-apply", "backend-postverify"];
 describe("canonical task standard mapping", () => {
   it("covers every skill with specialized rules", () => {
     const catalog = taskCatalog();
@@ -32,9 +33,41 @@ describe("canonical task standard mapping", () => {
     expect(decision.status).toBe("matched");
     expect(decision.selectedSkills).toEqual([expected]);
     expect(decision.baselineRules).toEqual([]);
-    expect(decision.requiredChecks).toEqual(["backend-preview"]);
+    expect(decision.requiredChecks).toEqual(task.includes("只看排序预览") ? ["backend-preview"] : writeChecks);
     expect(decision.requiredRules.every((id) => /^(06|07)-/.test(id))).toBe(true);
     expect(decision.backendWorkflow.applyRequires).toBe("explicit-confirmation-and-matching-planHash");
+  });
+  it.each([
+    ["可用角色有哪些", "wls_role_query"], ["角色列表查一下", "wls_role_query"],
+    ["Do not create menus. Just query the roles.", "wls_role_query"],
+    ["打开 index.vue，帮我看看角色", "wls_role_query"], ["帮我看下菜单", "wls_menu_query"],
+    ["帮我看一眼字典", "wls_dict_query"], ["看看审批流", "wls_flow_query"],
+    ["查询可分配菜单", "wls_assignable_menus_query"], ["查看可授权菜单", "wls_assignable_menus_query"],
+    ["看下这个页面的权限码", "wls_action_query"],
+  ])("%s is a standalone query even with a host-provided source target", (task, tool) => {
+    const decision = decideTask({ task, targets: ["src/views/demo/index.vue"], context: { signals: ["Vue", "表单"] } });
+    expect(decision).toMatchObject({ status: "matched", baselineRules: [], requiredChecks: ["backend-query"],
+      backendWorkflow: { goal: "query", tools: [tool] }, action: { checksAllowed: true, businessWritesAuthorized: false } });
+  });
+  it.each(["预览删除菜单", "只做一次新增菜单的预览", "预览一下创建菜单，先别实际创建", "创建菜单，不落库", "创建菜单预览"])("respects preview as the terminal goal for %s", task => {
+    expect(decideTask({ task })).toMatchObject({ requiredChecks: ["backend-preview"],
+      backendWorkflow: { goal: "preview" }, action: { mode: "inspect", businessWritesAuthorized: false } });
+  });
+  it.each(["查看角色有哪些菜单", "查看角色菜单", "帮我看下角色绑定了哪些菜单", "查询角色已经授权的菜单", "职员角色有哪些权限"])("%s never substitutes an unrelated role or menu query", task => {
+    const decision = decideTask({ task });
+    expect(decision).toMatchObject({ status: "gap", requiredChecks: [], selectedSkills: [] });
+    expect(decision.backendWorkflow).toBeUndefined();
+  });
+  it.each(["不要创建菜单，只创建角色", "不要删除菜单，只新增菜单", "不要创建菜单，只建一个字典", "只创建菜单，不删除菜单"])("keeps the requested write stages independent of an excluded action in %s", task => {
+    expect(decideTask({ task })).toMatchObject({ requiredChecks: writeChecks, backendWorkflow: { goal: "apply" } });
+  });
+  it("separates contextual page names from explicit source work", () => {
+    expect(decideTask({ task: "为订单页面创建菜单" }).requiredChecks).toEqual(writeChecks);
+    expect(decideTask({ task: "查询角色，并检查前端" }).requiredChecks).toEqual(["validate", "backend-query"]);
+    expect(decideTask({ task: "查询角色，并修改 src/index.vue" }).requiredChecks).toEqual(["validate", "backend-query"]);
+    expect(decideTask({ task: "查询角色，别调用MCP" }).action.checksAllowed).toBe(false);
+    expect(decideTask({ task: "查询角色，禁用MCP" }).action.checksAllowed).toBe(false);
+    expect(decideTask({ task: "角色有哪些字段" }).backendWorkflow).toBeUndefined();
   });
   it("keeps query, negation and mixed page work separate", () => {
     const query = decideTask({ task: "只查询 5 个菜单，不要创建菜单", targets: [] });
@@ -56,9 +89,25 @@ describe("canonical task standard mapping", () => {
     const mixed = decideTask({ task: "创建菜单，并修改页面文字", targets: [] });
     expect(mixed.selectedSkills).toEqual(["menu-sync"]);
     expect(mixed.baselineRules.length).toBeGreaterThan(0);
-    expect(mixed.requiredChecks).toEqual(["validate", "backend-preview"]);
+    expect(mixed.requiredChecks).toEqual(["validate", ...writeChecks]);
     const ambiguous = decideTask({ task: "创建页面并创建菜单", targets: [] });
     expect(ambiguous.status).toBe("ambiguous");
     expect(ambiguous.selectedSkills).toEqual([]);
+  });
+
+  it.each([
+    ["生成审批流模板", "flow-template-generate"], ["校验审批流模板", "flow-template-validate"],
+    ["对比审批流模板", "flow-template-diff"], ["查询审批流模板", "backend-query"],
+    ["部署审批流模板", "backend-preview"], ["生成审批流模板然后部署", "backend-preview"],
+  ])("routes %s independently of page checks", (task, check) => {
+    const decision = decideTask({ task, targets: [] });
+    expect(decision.selectedSkills).toEqual(["approval-flow"]);
+    expect(decision.baselineRules).toEqual([]);
+    expect(decision.requiredChecks).toEqual(check === "backend-preview" ? writeChecks : [check]);
+  });
+
+  it("keeps an approval-template page and a negated flow outside the platform workflow", () => {
+    expect(decideTask({ task: "创建审批流模板管理页面" }).selectedSkills).toEqual(["page-codegen"]);
+    expect(decideTask({ task: "不要部署审批流模板，只创建菜单" }).selectedSkills).toEqual(["menu-sync"]);
   });
 });

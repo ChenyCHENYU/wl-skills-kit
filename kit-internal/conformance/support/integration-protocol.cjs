@@ -96,6 +96,7 @@ function requestSchema(config) {
       protocolVersion: { type: "integer", const: 1 },
       operation: { type: "string", enum: operations.map((operation) => operation.id) },
       requestId: STRING_FIELD_SCHEMA,
+      detail: { enum: ["full", "summary"] },
       runId: STRING_FIELD_SCHEMA,
       projectRoot: STRING_FIELD_SCHEMA,
       task: STRING_FIELD_SCHEMA,
@@ -109,7 +110,7 @@ function requestSchema(config) {
       executorId: STRING_FIELD_SCHEMA,
       parameters: { type: "object" },
     },
-    allOf: [...conditional, { if: { properties: { operation: { const: "execute" } }, required: ["operation"] }, then: execution.REQUEST_SCHEMA }],
+    allOf: [...conditional, { if: { required: ["detail"] }, then: { properties: { operation: { const: "status" } } } }, { if: { properties: { operation: { const: "execute" } }, required: ["operation"] }, then: execution.REQUEST_SCHEMA }],
   };
 }
 
@@ -136,9 +137,14 @@ function assertValidConfig(config) {
   config.operations.forEach(assertValidOperation);
 }
 
+function resultDetail(input, projected) {
+  return input.detail === "summary" ? require("./status-summary.cjs").summarize(projected) : projected;
+}
+
 function createProtocol(config) {
   assertValidConfig(config);
-  config = { ...config, operations: [...config.operations] };
+  config = { ...config, operations: config.operations.map(op => op.id === "status"
+    ? { ...op, optional: [...new Set([...op.optional, "detail"])] } : op) };
   const executionSupported = Array.isArray(config.executors) && config.executors.length > 0;
   if (executionSupported) config.operations.push({ ...execution.OPERATION, mapping: `${config.bin || "<package-bin>"} ${execution.OPERATION.mapping}` });
   assertValidConfig(config);
@@ -188,6 +194,9 @@ function validateTargetsField(input) {
 
 function validateFieldTypes(input) {
   if (!isNonEmptyString(input.operation)) return invalidField(input, "operation", "非空字符串");
+  if (input.detail !== undefined && (input.operation !== "status" || !["full", "summary"].includes(input.detail))) {
+    return invalidField(input, "detail", "仅 status 支持 full 或 summary");
+  }
   const stringError = validateStringFields(input);
   if (stringError) return stringError;
   const targetsError = validateTargetsField(input);
@@ -305,7 +314,8 @@ function validateFieldTypes(input) {
       }
       try {
         const original = runOperation(operation.id, input, diagnostics) ?? {};
-        const result = resultCore.projectResult(original, input, config);
+        const projected = resultCore.projectResult(original, input, config);
+        const result = resultDetail(input, projected);
         return { ...base(operation.id, input.requestId), ok: true, result, diagnostics };
       } catch (thrown) {
         diagnostics.push(String((thrown && thrown.message) || thrown));

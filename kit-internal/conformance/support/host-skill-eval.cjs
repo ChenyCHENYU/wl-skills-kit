@@ -93,7 +93,7 @@ function validateAssertions(assertions) {
 function fixtureFile(relative, value) {
   relativePath(relative);
   const [head] = relative.split("/");
-  const reserved = /^(?:\.(?:git|agents|codex|claude|zcode|kilo|mcp|npmrc|env|wl-skills)(?:[.-]|$)|node_modules$|package(?:-lock)?\.json$)/u;
+  const reserved = /^(?:\.(?:git|agents|codex|gemini|claude|zcode|kilo|mcp|npmrc|env|wl-skills)(?:[.-]|$)|node_modules$|package(?:-lock)?\.json$)/u;
   if (reserved.test(head)) {
     throw new Error("fixture files cannot override installation, host or credential inputs");
   }

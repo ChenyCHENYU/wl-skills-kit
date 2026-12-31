@@ -18,6 +18,8 @@ test("compact policy defaults to one common gateway and ignores unrelated editor
   for (const directory of [".cursor", ".kiro", ".claude", ".windsurf"]) fs.mkdirSync(path.join(projectRoot, directory));
   const selected = policy.resolveIntegration({ projectRoot, recorded: { editors: ["all"], mode: "skin" } });
   assert.equal(selected.integration, "compact"); assert.deepEqual(selected.hosts, ["codex"]);
+  assert.equal(selected.mcp, true);
+  assert.deepEqual(policy.selectedMcpHosts(selected), ["codex"]);
   assert.deepEqual(selected.gatewayRoots, [".agents/skills"]);
   assert.deepEqual(hosts.gatewayInstallPaths("@agile-team/wl-skills-test", { projectRoot }), [".agents/skills/wl-skills-test/SKILL.md"]);
 });
@@ -104,4 +106,98 @@ test("configuration persistence rejects dangling parents and preserves the exter
   const selected = policy.resolveIntegration({ projectRoot });
   assert.throws(() => policy.saveProjectConfig(projectRoot, selected), /符号链接/);
   assert.ok(!fs.existsSync(missingDirectory));
+});
+
+test("Gemini CLI shares the common entry, no model guesses or duplicate Copilot instruction on mixed teams", t => {
+  const projectRoot = fixture(t);
+  const install = hosts => policy.resolveIntegration({ projectRoot, hosts });
+  for (const alias of ["gemini", "Gemini CLI", "google-gemini-cli", "@google/gemini-cli"]) {
+    assert.deepEqual(install(alias).hosts, ["gemini"]);
+    assert.deepEqual(install(alias).entryFiles, []);
+    assert.deepEqual(install(alias).gatewayRoots, [".agents/skills"]);
+  }
+  assert.throws(() => install("gemini-2.5-pro"));
+  assert.equal(hosts.resolveHostProfile("gemini-2.5-pro", "@agile-team/wl-skills-kit").status,"needs-host");
+  for (const list of ["copilot,codex,gemini,zcode,cursor", "gemini-cli,zcode,cursor,copilot,codex"]) {
+    assert.deepEqual(install(list).entryFiles, ["AGENTS.md"]);
+    assert.deepEqual(install(list).gatewayRoots, [".agents/skills"]);
+  }
+  assert.deepEqual(install("claude,gemini").gatewayRoots, [".claude/skills", ".agents/skills"]);
+  assert.deepEqual(install("copilot").entryFiles, [".github/copilot-instructions.md"]);
+});
+
+test("installer flags distinguish omission, explicit opt-out, restore and invalid boolean values", () => {
+  assert.equal(policy.requestedMcp(["update"]), undefined);
+  assert.equal(policy.requestedMcp(["--no-mcp"]), false);
+  assert.equal(policy.requestedMcp(["--mcp"]), true);
+  for (const args of [["--no-mcp", "--mcp"], ["--mcp", "--no-mcp"], ["--mcp=false"], ["--no-mcp=1"], ["--mcp", "false"], ["--no-mcp", "off"]]) {
+    assert.throws(() => policy.requestedMcp(args), /--mcp.*--no-mcp/);
+  }
+});
+
+test("MCP follows all selected clients unless the project explicitly opts out", t => {
+  const projectRoot = fixture(t), hosts = ["codex", "gemini", "zcode"];
+  const resolve = options => policy.resolveIntegration({ projectRoot, ...options });
+  put(projectRoot, "package.json", { wlSkills: { hosts, kit: { profile: "wl-jh" } } });
+  assert.deepEqual(policy.selectedMcpHosts(resolve({})), hosts);
+  policy.saveProjectConfig(projectRoot, resolve({ mcp: false }));
+  assert.deepEqual(policy.selectedMcpHosts(resolve({ recorded: {mcp:true} })), []);
+  policy.saveProjectConfig(projectRoot, resolve({ mcp: true }));
+  assert.deepEqual(policy.selectedMcpHosts(resolve({})), hosts);
+  assert.deepEqual(policy.readProjectConfig(projectRoot).value.kit, {profile:"wl-jh"});
+  put(projectRoot, "package.json", {});
+  for (const recorded of [{hosts,mcp:false}, {integration:{hosts,mcp:false}}, {integration:{hosts},mcp:false}]) {
+    assert.equal(resolve({recorded}).mcp, false);
+    assert.deepEqual(policy.selectedMcpHosts(resolve({recorded,mcp:true})), hosts);
+  }
+});
+
+test("new hosts share the default, a saved explicit MCP subset survives configuration recovery", t => {
+  const projectRoot = fixture(t);
+  const hosts = ["codex", "gemini"];
+  put(projectRoot, "package.json", { wlSkills: { hosts: ["codex"], mcp: true } });
+  const scope = options => policy.resolveIntegration({ projectRoot, ...options });
+  assert.deepEqual(policy.selectedMcpHosts(scope({hosts,mcp:true})), hosts);
+  const extended = scope({ hosts });
+  assert.deepEqual(policy.selectedMcpHosts(extended), hosts);
+  assert.equal(extended.mcpHosts, undefined);
+  policy.saveProjectConfig(projectRoot, extended);
+  assert.deepEqual(policy.selectedMcpHosts(scope({})), hosts);
+  for (const mcpHosts of [[],["gemini-cli"],["codex"]]) {
+    put(projectRoot,"package.json",{wlSkills:{hosts,mcpHosts}});
+    const expected = mcpHosts.map(id => id.replace("-cli",""));
+    assert.deepEqual(policy.selectedMcpHosts(scope({})),expected);
+    assert.deepEqual(policy.selectedMcpHosts(scope({mcp:true})),expected);
+    put(projectRoot,"package.json",{});
+    for (const recorded of [{hosts,mcpHosts,mcp:true},{integration:{hosts,mcpHosts,mcp:true}},{integration:{hosts,mcpHosts},mcp:true}]) {
+      assert.deepEqual(policy.selectedMcpHosts(scope({recorded})),expected);
+    }
+  }
+  for (const mcpHosts of [["all"],["gemini-2.5-pro"],"codex",null,[3]]) {
+    put(projectRoot,"package.json",{wlSkills:{hosts,mcp:true,mcpHosts}});
+    assert.throws(() => scope({}), /mcpHosts/);
+  }
+});
+
+test("per-package selection preserves shared choices, local opt-outs and restricted MCP clients", t => {
+  const projectRoot = fixture(t);
+  const resolve = (packageKey, flags = {}) => policy.resolveIntegration({ projectRoot, packageKey, ...flags });
+  const save = (key, flags) => policy.saveProjectConfig(projectRoot, resolve(key, flags));
+  put(projectRoot, "package.json", { wlSkills: { hosts: ["codex"], mcp: false, mcpHosts: ["codex"], packages: { ui: { note: "owner" } } } });
+  save("ui", { mcp: false });
+  save("kit", { hosts: "trae,codex", mcp: true });
+  save("design", { hosts: "workbuddy" });
+  assert.deepEqual(policy.selectedMcpHosts(resolve("kit")), ["codex"]);
+  assert.deepEqual(policy.selectedMcpHosts(resolve("bd")), []);
+  const saved = policy.readProjectConfig(projectRoot).value;
+  assert.equal(saved.mcp, false);
+  assert.deepEqual(saved.hosts, ["codex"]);
+  assert.deepEqual(saved.packages.ui, { note: "owner", mcp: false });
+  assert.deepEqual(saved.packages.design, { hosts: ["workbuddy"] });
+  put(projectRoot, "package.json", { wlSkills: { ...saved, mcp: true, packages: { ...saved.packages, test: { hosts: ["trae"], mcpHosts: ["trae"] } } } });
+  assert.deepEqual(policy.selectedMcpHosts(resolve("test")), []);
+  assert.deepEqual(policy.selectedMcpHosts(resolve("ui")), []);
+  assert.deepEqual(policy.selectedMcpHosts(resolve("bd")), ["codex"]);
+  save("kit", { hosts: "codex" });
+  assert.equal(policy.readProjectConfig(projectRoot).value.packages.kit.hosts, undefined);
 });

@@ -201,7 +201,7 @@ Step 9  自验证+报告  Parse Validation 五项检查 + 自动修复 + 解析�
 | hrms | 人力资源 | `/hrms/hrmsEmployee/queryPage` |
 | base | 基础数据 | `/base/cmUserGroup/queryPage` |
 
-> 仅生成 page-spec 与 api.md 草案的 URL 建议；真实接口契约由后续 `api-contract` Skill 落地。
+> 接口路径只写入 page-spec 与 api.md 草案，记录其推算来源。由 `api-contract` 核对项目实际接口、请求参数、响应字段与错误约定后，页面代码才可使用该接口。
 
 ---
 
@@ -216,7 +216,7 @@ PMMB-A-01-C-02（新增目标）     → permission:pmmb:target:add
 PMMB-A-01-M-03（修改目标）     → permission:pmmb:target:edit
 ```
 
-权限码写入 page-spec `notes[]`，供后续 `permission-sync` Skill 注册。
+权限码写入 page-spec `notes[]` 供后续核对。权限注册按项目独立流程确认后执行。
 
 ---
 

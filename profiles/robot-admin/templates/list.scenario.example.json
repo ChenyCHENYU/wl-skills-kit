@@ -1,0 +1,21 @@
+{
+  "kind": "wl-scenario",
+  "schemaVersion": 1,
+  "generator": { "profile": "robot-admin", "revision": 4 },
+  "pattern": "list",
+  "renderTrack": "codegen",
+  "page": "业务档案",
+  "pageId": "ITEMS_LIST",
+  "dir": "src/views/example/items",
+  "componentName": "ItemsList",
+  "createdOn": "2026-12-09 14:30:00",
+  "rowKey": "id",
+  "query": [{ "name": "keyword", "label": "关键字", "type": "input" }],
+  "columns": [{ "name": "name", "label": "名称" }],
+  "robotApi": {
+    "module": "@/api/items",
+    "export": "getItemListApi",
+    "rows": ["data", "list"],
+    "total": ["data", "total"]
+  }
+}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
+import { once } from "node:events";
 import http from "node:http";
 
 const require = createRequire(import.meta.url);
@@ -15,7 +16,7 @@ const servers = [];
 
 async function listen(handler) {
   const server = http.createServer(handler);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await once(server.listen(0, "127.0.0.1"), "listening");
   servers.push(server);
   return `http://127.0.0.1:${server.address().port}`;
 }

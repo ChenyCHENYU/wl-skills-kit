@@ -161,3 +161,17 @@ test("summary ties observations to the case, excludes unknown from rates and cou
   assert.throws(() => summarize(catalog, [report, report]), /duplicate or invalid/);
   assert.throws(() => summarize(catalog, [{ ...report, caseSha256: "different" }]), /does not match/);
 });
+
+test("mobile evaluation recognizes only an explicit Kit scope rejection without leftover PC entries", async t => {
+  const { mobileExclusion } = require("../scripts/host-skill-eval.cjs");
+  const project = await fs.mkdtemp(path.join(os.tmpdir(), "wl-mobile-exclusion-"));
+  t.after(() => fs.rm(project, { recursive: true, force: true }));
+  const error = { stage: "kit-mobile-excluded" };
+  assert.equal(mobileExclusion(error, "mobile", "kit", project), false);
+  await Promise.all(["pages.json", "manifest.json"].map(file => fs.writeFile(path.join(project, file), "{}")));
+  assert.equal(mobileExclusion(error, "mobile", "kit", project), true);
+  assert.equal(mobileExclusion({ stage: "init-kit" }, "mobile", "kit", project), false);
+  assert.equal(mobileExclusion(error, "pc", "kit", project), false);
+  await fs.writeFile(path.join(project, "AGENTS.md"), "unexpected");
+  assert.throws(() => mobileExclusion(error, "mobile", "kit", project), /excluded-kit-wrote-entry/u);
+});

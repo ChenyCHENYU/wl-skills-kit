@@ -32,13 +32,12 @@ function call(name, source, command, project, extra = [], allowed = [0]) {
   if (name === 'ui' || name === 'kit') args.push('--project', project);
   return execute(process.execPath, [...args, ...extra], project, allowed);
 }
-function install(name, source, project) {
-  let extra = [];
-  if (name === 'design') extra = ['--editor', 'all'];
-  if (name === 'ui') extra = ['--editor', 'all', '--profile', 'native-element', '--skills-only'];
+function install(name, source, project, editors = 'all') {
+  const extra = ['--hosts', editors];
+  if (name === 'ui') extra.push('--profile', 'native-element', '--skills-only');
   if (name === 'bd') {
-    const preview = JSON.parse(call(name, source, 'init', project, ['--json']));
-    extra = ['--json', '--confirm', '--plan-hash', preview.planHash];
+    const preview = JSON.parse(call(name, source, 'init', project, [...extra, '--json']));
+    extra.push('--json', '--confirm', '--plan-hash', preview.planHash);
   }
   call(name, source, 'init', project, extra);
 }
@@ -53,7 +52,9 @@ function applyMcpUpdate(name, source, project, options = []) {
 function verifyRelocation(name, source, project) {
   const config = '.codex/config.toml', userPrefix = '# independent user settings\n[profiles.user]\nmodel = "example"\n';
   fs.mkdirSync(path.dirname(path.join(project, config)), { recursive: true });
-  fs.writeFileSync(path.join(project, config), userPrefix);
+  const file = path.join(project, config);
+  const originalBody = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  fs.writeFileSync(file, userPrefix + originalBody);
   applyMcpUpdate(name, source, project, ['--mcp', '--hosts', 'codex,zcode']);
   const original = fs.readFileSync(path.join(project, config), 'utf8');
   const copied = fs.mkdtempSync(path.join(os.tmpdir(), 'wl-relocated project-'));
@@ -64,6 +65,8 @@ function verifyRelocation(name, source, project) {
     const diagnose = (host = 'codex') => JSON.parse(call(name, local, 'doctor-host', root, ['--host', host, '--json'], [0, 1]));
     const moved = diagnose();
     assert.equal(moved.mcpConfiguration.status, 'managed-project-relocated', JSON.stringify(moved.mcpConfiguration));
+    assert.match(moved.summary, /MCP 仍指向旧目录/);
+    assert.doesNotMatch(moved.summary, /静态入口就绪|MCP 已配置/);
     assert.deepEqual(moved.mcpConfiguration.relocation, { previousProjectRoot: project, projectRoot: root });
     assert.equal(moved.mcpConnection, 'unverified');
     const preview = moved.nextActions.find(action => action.code === 'repair-relocated-project-mcp');
@@ -76,6 +79,7 @@ function verifyRelocation(name, source, project) {
     applyMcpUpdate(name, local, root);
     assert.ok(fs.readFileSync(path.join(root, config), 'utf8').startsWith(userPrefix));
     assert.equal(diagnose().mcpConfiguration.status, 'configured');
+    assert.match(diagnose().summary, /MCP 已配置，连接待验证/);
     assert.equal(diagnose('zcode').mcpConfiguration.status, 'configured', 'retains the other selected host');
     assert.equal(fs.readFileSync(path.join(project, config), 'utf8'), original, 'the original project remains unchanged');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -90,6 +94,11 @@ function taskProtocol(name, source, project, runId) {
   const originalGateway = fs.readFileSync(gateway, 'utf8');
   const diagnose = () => JSON.parse(call(name, source, 'doctor-host', project, ['--host', 'codex', '--json'], [0, 1]));
   const cleanHost = diagnose();
+  if (name !== 'design') {
+    assert.equal(cleanHost.mcpConfiguration.status, 'configured', name + ' fresh installation has MCP by default');
+    assert.ok(cleanHost.nextActions.some(action => action.code === 'verify-mcp-connection'));
+    assert.equal(cleanHost.mcpConnection, 'unverified');
+  }
   assert.equal(cleanHost.entryReadiness, 'ready', `${name}: installed gateway must pass its actual manifest baseline`);
   assert.equal(cleanHost.gateways[0].frontmatter.name, `wl-skills-${name}`);
   assert.equal(cleanHost.gateways[0].ownership.status, 'verified');
@@ -184,7 +193,7 @@ for (const name of names) test(`published ${name}: task protocol and native gate
     for (const other of names.filter(other => other !== name)) assert.equal(events(project, other).length, 0);
   } finally { fs.rmSync(project, { recursive: true, force: true }); }
 });
-test('five-package composition: distinct native gateways and own receipts correlate one user task', () => {
+for (const editors of ['all', 'codex,zcode']) test('five-package composition: distinct native gateways and own receipts correlate one user task ' + editors, () => {
   const project = fixture();
   try {
     const sources = {};
@@ -197,11 +206,16 @@ test('five-package composition: distinct native gateways and own receipts correl
       fs.mkdirSync(path.dirname(extracted), { recursive: true }); fs.renameSync(path.join(staging, 'package'), extracted);
       if (Object.keys(JSON.parse(fs.readFileSync(path.join(extracted, 'package.json'))).dependencies || {}).length) fs.symlinkSync(path.join(source, 'node_modules'), path.join(extracted, 'node_modules'), 'dir');
       sources[name] = extracted;
-      install(name, extracted, project);
+      install(name, extracted, project, editors);
+      if (editors !== 'all') {
+        const policy = require('../support/project-integration.cjs').resolveIntegration({ projectRoot: project, packageKey: name });
+        assert.deepEqual(policy.hosts, editors.split(','), name + ' must preserve the package selection');
+      }
     }
     const gateways = fs.readdirSync(path.join(project, '.agents/skills'));
     for (const name of names) assert.ok(gateways.includes(`wl-skills-${name}`));
     assert.ok(gateways.includes('company'));
+    verifyGeminiComposition(project, sources, editors);
     const statuses = names.map(name => taskProtocol(name, sources[name], project, 'one-user-task'));
     const combined = core.aggregateStatus(statuses);
     assert.equal(combined.correlated, true); assert.equal(combined.runId, 'one-user-task');
@@ -211,3 +225,63 @@ test('five-package composition: distinct native gateways and own receipts correl
     }
   } finally { fs.rmSync(project, { recursive: true, force: true }); }
 });
+
+for (const preset of ['wl-jh', 'robot-admin']) test('kit and ui keep the same project and independent checks for ' + preset, t => {
+  const project = fixture();
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  const robot = preset === 'robot-admin';
+  const page = 'src/views/orders/index.vue';
+  const runId = 'component-review';
+  const task = '检查订单列表页面的表格和按钮样式';
+  const dependencies = robot ? { 'naive-ui': '*', '@robot-admin/naive-ui-components': '*' }
+    : { 'element-plus': '*', '@jhlc/common-core': '*', 'ag-grid-community': '*' };
+  const packagePath = path.join(project, 'package.json');
+  const metadata = { private: true, dependencies: { vue: '3', ...dependencies }, wlSkills: { kit: { profile: preset } } };
+  fs.mkdirSync(path.dirname(path.join(project, page)), { recursive: true });
+  fs.writeFileSync(path.join(project, page), '<template><NButton>保存</NButton><el-button>保存</el-button></template>');
+  const installed = path.join(project, 'node_modules', '@agile-team');
+  fs.mkdirSync(installed, { recursive: true });
+  const sources = {};
+  for (const name of ['kit', 'ui']) {
+    sources[name] = path.join(workspace, 'wl-skills-' + name);
+    fs.symlinkSync(sources[name], path.join(installed, 'wl-skills-' + name), 'dir');
+    metadata.dependencies['@agile-team/wl-skills-' + name] = '*';
+  }
+  fs.writeFileSync(packagePath, JSON.stringify(metadata));
+  const decisions = {};
+  for (const name of ['kit', 'ui']) {
+    decisions[name] = JSON.parse(call(name, sources[name], 'task', project, [task, '--run-id', runId, '--target', page, '--json']));
+    assert.equal(decisions[name].runId, runId);
+    assert.equal(decisions[name].ready, true);
+  }
+  assert.deepEqual(decisions.kit.selectedSkills, ['convention-audit']);
+  assert.equal(decisions.ui.profile, robot ? 'robot-admin' : 'legacy-jh-ag');
+  assert.equal(decisions.ui.requiredRules.includes('R048'), robot);
+  const scan = JSON.parse(call('ui', sources.ui, 'scan', project, ['--target', page, '--run-id', runId, '--output', 'summary']));
+  assert.equal(scan.profile.id, decisions.ui.profile);
+  assert.equal(Boolean(scan.summary.byRule.R048), robot);
+  const status = JSON.parse(call('kit', sources.kit, 'status', project, ['--run-id', runId, '--json']));
+  assert.equal(status.tools.length, 0, 'a UI scan is not a Kit validation');
+  assert.notEqual(status.validationStatus, 'passed');
+  assert.deepEqual(JSON.parse(fs.readFileSync(packagePath)), metadata);
+});
+
+function verifyGeminiComposition(project, sources, editors) {
+  const settings = path.join(project, '.gemini/settings.json');
+  if (editors === 'all') {
+    assert.equal(Object.keys(JSON.parse(fs.readFileSync(settings, 'utf8')).mcpServers).length, 4);
+    for (const name of names) {
+      const host = JSON.parse(call(name, sources[name], 'doctor-host', project, ['--host', 'gemini', '--json'], [0, 1]));
+      assert.equal(host.entryReadiness, 'ready', name + ' shared Gemini gateway ' + JSON.stringify({
+        warnings: host.warnings, scope: host.scope.reason, gateway: host.gateway.status,
+        missing: host.skills.filter(skill => skill.status !== 'present').map(skill => skill.path).slice(0, 2),
+      }));
+      if (name !== 'design') {
+        assert.equal(host.mcpConfiguration.status, 'configured', name + ' Gemini server');
+        assert.equal(host.mcpConnection, 'unverified');
+      }
+    }
+  } else {
+    assert.equal(fs.existsSync(settings), false, 'client selection must not install Gemini');
+  }
+}

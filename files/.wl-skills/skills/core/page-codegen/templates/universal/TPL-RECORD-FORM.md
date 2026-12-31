@@ -25,15 +25,29 @@ import {
   BusLogicDataType,
 } from "@/types/page";
 import type { BaseFormItemDesc } from "@jhlc/common-core/src/components/form/common/type";
+import { h, ref } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import c_spliterTitle from "@/components/local/c_spliterTitle/index.vue";
 import { getAction, postAction } from "@jhlc/common-core/src/api/action";
 import { debounce } from "lodash-es";
 import { defineColumns } from "@agile-team/wl-skills-ui/runtime";
 import {
-  ELEMENT_RULES,
   numeric,
   toElementRule,
 } from "@robot-admin/form-validate";
+
+type Query = { "[keyField]"?: string };
+type FormModel = Query & {
+  "[fieldName]"?: string;
+  "[dictField]"?: string;
+  "[timeField]"?: string;
+  "[numField]"?: number;
+};
+type DetailRow = { "[fieldName]": string };
+export interface FormHandle {
+  validate(callback: (valid: boolean) => void): void;
+  resetFields(): void;
+}
 
 export const BOTTOM_TABLE_CID = "[pageAbbr]-[base36Timestamp]";
 
@@ -44,10 +58,10 @@ export const API_CONFIG = {
 
 // ─────────────── 查询区 ───────────────
 /** 查询参数（1~3 个主键字段） */
-export const queryParam = ref<any>({});
+export const queryParam = ref<Query>({});
 
 /** 查询项配置 */
-export const queryItems: BaseQueryItemDesc<any>[] = [
+export const queryItems: BaseQueryItemDesc<Query>[] = [
   {
     name: "[keyField]",
     label: "[主键名]",
@@ -62,13 +76,13 @@ export const select = async () => {
   const res = await getAction(API_CONFIG.getByKey, queryParam.value);
   form.value = {
     ...queryParam.value,
-    ...(res.data?.[主数据字段] || {}),
+    ...(res.data?.["[主数据字段]"] || {}),
   };
-  bottomTableData.value = res.data?.[明细字段] || [];
+  bottomTableData.value = res.data?.["[明细字段]"] || [];
 };
 
 /** 重置 */
-export const reset = (formRef: any) => {
+export const reset = (formRef: FormHandle | null) => {
   queryParam.value = {};
   resetForm();
   formRef?.resetFields();
@@ -76,7 +90,7 @@ export const reset = (formRef: any) => {
 
 // ─────────────── 表单区 ───────────────
 /** 表单数据 */
-export const form = ref<any>({});
+export const form = ref<FormModel>({});
 
 /** 重置表单到默认值 */
 export const resetForm = () => {
@@ -86,7 +100,7 @@ export const resetForm = () => {
 };
 
 /** 表单项配置（支持 c_spliterTitle 分区 + 各种 logicType） */
-export const formItems: BaseFormItemDesc<any>[] = [
+export const formItems: BaseFormItemDesc<FormModel & { divider1?: never }>[] = [
   // 分区标题（span=列数，通常为表单总列数）
   {
     name: "divider1",
@@ -136,24 +150,22 @@ export const formItems: BaseFormItemDesc<any>[] = [
 ];
 
 /** 工具栏（需传入 formRef 以触发校验） */
-export const toolbars = (formRef: any): ActionButtonDesc[] => [
+export const toolbars = (formRef: FormHandle | null): ActionButtonDesc[] => [
   {
     label: "保存",
     type: "primary",
     icon: "Save",
     onClick: debounce(() => {
-      formRef?.validate((valid: boolean) => {
-        if (!valid) return ElMessage.error("请完善表单信息");
-        ElMessageBox.confirm("确定保存吗？", "提示", {
+      formRef?.validate(async (valid: boolean) => {
+        if (!valid) { ElMessage.error("请完善表单信息"); return; }
+        const confirmed = await ElMessageBox.confirm("确定保存吗？", "提示", {
           confirmButtonText: "确定",
           cancelButtonText: "取消",
           type: "warning",
-        }).then(async () => {
-          const res = await postAction(API_CONFIG.saveOrUpdate, {
-            ...form.value,
-          });
-          ElMessage.success(res?.message || "保存成功");
-        });
+        }).catch(() => false);
+        if (!confirmed) { return; }
+        const res = await postAction(API_CONFIG.saveOrUpdate, { ...form.value });
+        ElMessage.success(res?.message || "保存成功");
       });
     }, 600),
   },
@@ -170,10 +182,10 @@ export const toolbars = (formRef: any): ActionButtonDesc[] => [
 
 // ─────────────── 明细表格区 ───────────────
 /** 明细表格数据（全量，无分页） */
-export const bottomTableData = ref<any[]>([]);
+export const bottomTableData = ref<DetailRow[]>([]);
 
 /** 明细表格列配置 */
-export const bottomTableColumns: TableColumnDesc<any>[] = defineColumns([
+export const bottomTableColumns = defineColumns([
   { type: "index", label: "序号", width: 60, align: "center" },
   {
     label: "[列名]",
@@ -184,7 +196,7 @@ export const bottomTableColumns: TableColumnDesc<any>[] = defineColumns([
     filterable: true,
   },
   // 按原型顺序添加明细列，通常为只读（无操作列）
-] as any) as TableColumnDesc<any>[];
+] satisfies TableColumnDesc<DetailRow>[]);
 ```
 
 #### index.vue
@@ -225,7 +237,9 @@ export const bottomTableColumns: TableColumnDesc<any>[] = defineColumns([
 </template>
 
 <script setup lang="ts">
+import { ref, onMounted } from "vue";
 import {
+  type FormHandle,
   toolbars,
   form,
   formItems,
@@ -239,7 +253,7 @@ import {
   resetForm,
 } from "./data";
 
-const formRef = ref<any>(null);
+const formRef = ref<FormHandle | null>(null);
 
 onMounted(() => {
   resetForm();

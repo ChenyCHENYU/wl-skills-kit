@@ -8,7 +8,7 @@ const { AsyncLocalStorage } = require("node:async_hooks");
 const projectScope = require("./project-scope.cjs");
 const taskIntent = require("./task-intent.cjs");
 const { resolveHostProfile } = require("./host-profiles.cjs");
-const { readProjectConfig } = require("./project-integration.cjs");
+const { resolveIntegration, selectedMcpHosts } = require("./project-integration.cjs");
 
 const RECORD_VERSION = 1;
 const STORAGE = {
@@ -20,6 +20,16 @@ const STORAGE = {
 };
 const LEGACY_STORAGE = { ...STORAGE };
 for (const name of Object.keys(STORAGE)) STORAGE[name] = `.wl-skills/state/${name.replace("@agile-team/wl-skills-", "")}/runs`;
+// Generated execution state is not a business input. Keep manifests, rules,
+// profiles and ledgers visible; skip only known volatile directories on walks.
+const VOLATILE_STATE = new Set([
+  ...Object.values(STORAGE), ...Object.values(LEGACY_STORAGE),
+  ...Object.keys(STORAGE).flatMap(name => {
+    const key = name.replace("@agile-team/wl-skills-", "");
+    const legacy = path.posix.dirname(LEGACY_STORAGE[name]);
+    return [`.wl-skills/state/${key}/cache`, `.wl-skills/state/${key}/backups`, `${legacy}/.state`, `${legacy}/backups`];
+  }),
+]);
 const VALIDATION_STATES = new Set(["passed", "failed", "partial", "unverified", "not-applicable"]);
 const CHECK_STATES = new Set(["passed", "failed", "skipped", "not-applicable", "unverified", "not-executed"]);
 const DECISION_STATES = new Set(["matched", "baseline", "ambiguous", "gap", "not-applicable", "needs-context"]);
@@ -60,18 +70,10 @@ function digest(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
-function phraseMatches(text, phrase) {
-  return taskIntent.phraseMatches(text, phrase);
-}
-
-function matches(text, words) {
-  return strings(words).filter((word) => phraseMatches(text, word));
-}
-
-function scoreSkill(skill, text, contextText) {
-  const hits = matches(text, skill.triggers);
-  const negative = matches(text, skill.negative);
-  const contextHits = matches(contextText, skill.contexts);
+function scoreSkill(skill, signals) {
+  const hits = strings(skill.triggers).filter(signals.match);
+  const negative = strings(skill.negative).filter(signals.match);
+  const contextHits = strings(skill.contexts).filter(signals.matchContext);
   // 最长命中加权：更长的触发短语代表更具体的意图（如「表单弹窗布局」优先于「表单」「弹窗」），
   // 只在同一命中数级别内打破平局，不改变命中数量的主导地位。
   const longestHit = hits.reduce((max, phrase) => Math.max(max, String(phrase).length), 0);
@@ -86,11 +88,13 @@ function targetRelevance(targets, policy) {
 
 function taskSignals(options) {
   const policy = options.policy || {};
-  const text = normalized(taskIntent.analyzeTask(options.task).activeText);
+  const taskEvidence = taskIntent.analyzeTask(options.task);
+  const text = normalized(taskEvidence.activeText);
+  const match = taskIntent.phraseMatcher(text);
   const context = options.context || {};
   const contextText = `${text} ${strings(options.targets).join(" ")} ${strings(context.signals).join(" ")}`;
-  const relevant = matches(text, policy.domainKeywords).length > 0 || targetRelevance(options.targets, policy) || context.domainRelevant === true;
-  return { policy, text, contextText, relevant, negative: matches(text, policy.negativeKeywords) };
+  const relevant = strings(policy.domainKeywords).some(match) || targetRelevance(options.targets, policy) || context.domainRelevant === true;
+  return { policy, taskEvidence, match, matchContext: taskIntent.phraseMatcher(contextText), relevant, negative: strings(policy.negativeKeywords).filter(match) };
 }
 
 function decision(status, reasons, candidates, selected, options) {
@@ -131,17 +135,17 @@ function selectDecision(candidates, signals, options) {
 function fallbackDecision(candidates, signals, options) {
   if (!signals.relevant && signals.negative.length) return decision("not-applicable", ["任务明确属于本包职责之外", ...signals.negative], candidates, [], options);
   if (!signals.relevant) return decision("needs-context", ["尚无足够证据确认与本包约束有关，请提供目标文件或任务范围"], candidates, [], options);
-  if (matches(signals.text, signals.policy.unsupportedIntents).length) return gapDecision(["任务与本包相关，但当前能力尚未覆盖该意图"], candidates, options);
+  if (strings(signals.policy.unsupportedIntents).some(signals.match)) return gapDecision(["任务与本包相关，但当前能力尚未覆盖该意图"], candidates, options);
   if (strings(signals.policy.baselineRules).length) return decision("baseline", ["任务涉及本包范围，应用基础约束，未选中专门技能"], candidates, [], options);
   return gapDecision(["任务与本包相关，但没有适用技能或基础约束"], candidates, options);
 }
 
 function evaluateTask(options = {}) {
   const signals = taskSignals(options);
-  const candidates = (options.catalog || []).map((skill) => scoreSkill(skill, signals.text, signals.contextText))
+  const candidates = (options.catalog || []).map((skill) => scoreSkill(skill, signals))
     .filter((skill) => skill.score > 0).sort((left, right) => right.score - left.score || left.id.localeCompare(right.id));
   const result = selectDecision(candidates, signals, options) || fallbackDecision(candidates, signals, options);
-  return { ...result, taskEvidence: taskIntent.analyzeTask(options.task), action: taskIntent.analyzeTask(options.task).action };
+  return { ...result, taskEvidence: signals.taskEvidence, action: { ...signals.taskEvidence.action } };
 }
 
 function assertRunId(value) {
@@ -264,7 +268,10 @@ function snapshotFile(root, target, state) {
   const relative = path.relative(root, target).split(path.sep).join("/");
   const stat = fs.lstatSync(target);
   if (stat.isSymbolicLink()) { state.omitted.push({ path: relative, reason: "symlink" }); return; }
-  if (stat.isDirectory()) { snapshotDirectory(root, target, state); return; }
+  if (stat.isDirectory()) {
+    if (!state.skipInputDirectory?.(target)) snapshotDirectory(root, target, state);
+    return;
+  }
   if (!stat.isFile()) { state.omitted.push({ path: relative, reason: "not-file" }); return; }
   if (state.files.length >= state.maxFiles || state.bytes + stat.size > state.maxBytes) { state.omitted.push({ path: relative, reason: "snapshot-budget" }); return; }
   state.files.push({ path: relative, sha256: digest(fs.readFileSync(target)), bytes: stat.size });
@@ -276,14 +283,18 @@ function snapshotDirectory(root, target, state) {
   for (const entry of fs.readdirSync(target).sort()) {
     if (ignored.has(entry) || entry.startsWith(".env.") || entry === "env.local.json") continue;
     const relative = path.relative(root, path.join(target, entry)).split(path.sep).join("/");
-    if (Object.values(STORAGE).includes(relative)) continue;
+    if (VOLATILE_STATE.has(relative)) continue;
+    // Only recursive walks skip Maven output. An explicit target still wins.
+    if (entry === "target" && fs.lstatSync(path.join(target, "pom.xml"), { throwIfNoEntry: false })?.isFile()
+      && fs.lstatSync(path.join(target, entry)).isDirectory()) continue;
     snapshotFile(root, path.join(target, entry), state);
   }
 }
 
 function captureSnapshot(options = {}) {
   const root = fs.realpathSync(path.resolve(options.projectRoot || process.cwd()));
-  const state = { files: [], omitted: [], bytes: 0, maxFiles: options.maxFiles ?? 1000, maxBytes: options.maxBytes ?? 16 * 1024 * 1024 };
+  const state = { files: [], omitted: [], bytes: 0, maxFiles: options.maxFiles ?? 1000, maxBytes: options.maxBytes ?? 16 * 1024 * 1024,
+    skipInputDirectory: options.evidenceBoundary?.skipInputDirectory };
   for (const relative of strings(options.targets)) {
     const target = projectPath(root, relative);
     if (!fs.existsSync(target)) { state.omitted.push({ path: relative, reason: "missing" }); continue; }
@@ -306,7 +317,7 @@ function appendRecord(options, record) {
   const directory = inspectAncestors(location.projectRoot, path.join(location.directory, assertRunId(record.runId)));
   fs.mkdirSync(directory, { recursive: true });
   inspectAncestors(location.projectRoot, directory);
-  const name = `${Date.now()}-${crypto.randomUUID()}.json`;
+  const name = `${Date.now()}-${assertRunId(record.eventId)}.json`;
   writeRecordFile(directory, name, record);
   return path.relative(location.projectRoot, path.join(directory, name)).split(path.sep).join("/");
 }
@@ -321,9 +332,17 @@ function writeRecordFile(directory, name, record) {
   }
 }
 
-function baseRecord(metadata, kind, invocation) {
+function baseRecord(metadata, kind, invocation, evidenceBoundary) {
   previousTimestamp = Math.max(Date.now(), previousTimestamp + 1);
-  return { recordVersion: RECORD_VERSION, kind, packageName: metadata.packageName, packageVersion: metadata.packageVersion, runId: metadata.runId, recordedAt: new Date(previousTimestamp).toISOString(), eventId: crypto.randomUUID(), ...(invocation ? { invocation } : {}) };
+  return { recordVersion: RECORD_VERSION, kind, packageName: metadata.packageName, packageVersion: metadata.packageVersion, runId: metadata.runId, recordedAt: new Date(previousTimestamp).toISOString(), eventId: crypto.randomUUID(), ...(invocation ? { invocation } : {}), ...(evidenceBoundary ? { evidenceBoundary } : {}) };
+}
+
+// Stable logical step; eventId identifies a particular revision of its plan.
+// A retry can replace its own revision, never a different target or obligation.
+function stepIdentity(options, decision) {
+  return digest(JSON.stringify([normalized(options.task), strings(options.targets).sort(),
+    strings(decision.selectedSkills).sort(), strings(decision.requiredChecks).sort(),
+    strings(decision.requiredRules).sort(), decision.profile, options.evidenceBoundary?.scope])).slice(0, 24);
 }
 
 function startTask(options) {
@@ -333,14 +352,28 @@ function startTask(options) {
   const record = { ...baseRecord(metadata, "task-decision", mcpInvocation.getStore()), task: safeText(options.task), decision: selected, targets: strings(options.targets), inputSnapshot: captureSnapshot(options),
     ruleSnapshot: captureReadEvidence(options, [...strings(options.ruleFiles), ...strings(selected.requiredFiles)]),
     configSnapshot: contextSnapshot(options, "configFiles"), resourceOverrides: resourceOverrides(options, [...strings(options.ruleFiles), ...strings(selected.requiredFiles)]), executionStatus: "not-executed", validationStatus: "unverified" };
+  record.stepId = stepIdentity(options, selected);
+  if (options.evidenceBoundary?.scope) record.evidenceBoundary = { scope: options.evidenceBoundary.scope, planEventId: null };
   attachNotice(record, options);
   record.recordPath = appendRecord(options, record);
   return record;
 }
 
+function enforceCheckPermission(plan, options) {
+  if (plan && options.readOnlyVerification && plan.decision.action?.checksAllowed === false
+    && (plan.decision.action.mode !== "unspecified" || taskIntent.analyzeTask(plan.task).excluded.some(c => c.kind === "prohibited"))) {
+    throw Object.assign(new Error("本步骤未授权运行检查。请先明确允许检查并重新建立任务。"), { code: "action-not-allowed" });
+  }
+}
+
 function beginExecution(options) {
   const metadata = runMetadata(options);
+  const scope = options.evidenceBoundary?.scope;
+  const plan = latestPlan(allRecords({ ...options, runId: metadata.runId }));
+  enforceCheckPermission(plan, options);
   const record = { ...baseRecord(metadata, "tool-started", mcpInvocation.getStore()), producer: { pid: process.pid }, tool: safeText(options.tool, 128), targets: strings(options.targets), executionStatus: "started", validationStatus: "unverified", inputSnapshot: captureSnapshot(options), ruleSnapshot: contextSnapshot(options, "ruleFiles"), configSnapshot: contextSnapshot(options, "configFiles"), resourceOverrides: resourceOverrides(options, options.ruleFiles) };
+  if (plan?.stepId) Object.assign(record, { stepId: plan.stepId, planEventId: plan.eventId });
+  if (scope) record.evidenceBoundary = { scope, planEventId: plan?.eventId ?? null };
   record.recordPath = appendRecord(options, record);
   return { options: { ...options, runId: metadata.runId }, metadata, startedAt: Date.now(), record };
 }
@@ -352,7 +385,15 @@ function contextSnapshot(options, key) {
 function normalizeCheck(check) {
   const status = check.status === "pass" ? "passed" : check.status === "fail" ? "failed" : check.status === "skip" ? "skipped" : check.status;
   if (!CHECK_STATES.has(status)) throw new Error(`Invalid WL check status: ${status}`);
-  return { id: safeText(check.id || check.rule || "unknown", 160), status, reason: safeText(check.reason || check.message), evidencePaths: strings(check.evidencePaths) };
+  return { id: safeText(check.id || check.rule || "unknown", 160), status, reason: safeText(check.reason || check.message), evidencePaths: strings(check.evidencePaths),
+    ...checkFindings(check) };
+}
+
+function checkFindings(check) {
+  return {
+    ...(["fatal", "error", "warning", "info"].includes(check.severity) ? { severity: check.severity } : {}),
+    ...(Number.isSafeInteger(check.findingCount) && check.findingCount >= 0 ? { findingCount: check.findingCount } : {}),
+    ...(check.suggestion ? { suggestion: safeText(check.suggestion) } : {}) };
 }
 
 function validationState(requested, checks, snapshot, changedDuringCheck) {
@@ -378,8 +419,13 @@ function checkedFileEvidence(options, files) {
   return captureReadEvidence(options, targets);
 }
 
-function verificationCoverage(input, rules, config) {
-  return { ...input, complete: [input, rules, config].every(snapshot => snapshot.complete) };
+function verificationCoverage(input, rules, config, checked) {
+  return { ...input, complete: [input, rules, config, checked].every(snapshot => snapshot.complete) };
+}
+
+function receiptExitCode(result, validationStatus) {
+  const reportedExitCode = Number.isInteger(result.exitCode) ? result.exitCode : 0;
+  return reportedExitCode || (result.requireComplete === true && validationStatus !== "passed" ? 1 : 0);
 }
 
 function finishExecution(handle, result = {}) {
@@ -390,15 +436,17 @@ function finishExecution(handle, result = {}) {
   const configSnapshot = contextSnapshot(options, "configFiles");
   const resourceOverrideSnapshot = resourceOverrides(options, options.ruleFiles);
   const checkedSnapshot = checkedFileEvidence(options, result.checkedFiles);
-  const exitCode = Number.isInteger(result.exitCode) ? result.exitCode : 0;
   const changed = options.readOnlyVerification === true && [
     [after, handle.record.inputSnapshot], [ruleSnapshot, handle.record.ruleSnapshot], [configSnapshot, handle.record.configSnapshot],
     [resourceOverrideSnapshot, handle.record.resourceOverrides || resourceOverrideSnapshot],
   ].some(([current, before]) => current.sha256 !== before.sha256);
+  const validationStatus = validationState(result.validationStatus, checks, verificationCoverage(after, ruleSnapshot, configSnapshot, checkedSnapshot), changed);
+  const exitCode = receiptExitCode(result, validationStatus);
   const record = {
-    ...baseRecord(metadata, "tool-finished", handle.record.invocation), executionId: handle.record.eventId, executionStartedAt: handle.record.recordedAt, tool: handle.record.tool, targets: handle.record.targets,
+    ...baseRecord(metadata, "tool-finished", handle.record.invocation, handle.record.evidenceBoundary), executionId: handle.record.eventId, executionStartedAt: handle.record.recordedAt, tool: handle.record.tool, targets: handle.record.targets,
+    ...(handle.record.stepId ? {stepId: handle.record.stepId, planEventId: handle.record.planEventId} : {}),
     executionStatus: exitCode === 0 ? "completed" : "failed", exitCode, durationMs: Date.now() - handle.startedAt,
-    validationStatus: validationState(result.validationStatus, checks, verificationCoverage(after, ruleSnapshot, configSnapshot), changed), checks,
+    validationStatus, checks,
     checkedFiles: checkedSnapshot.files, checkedSnapshot, checkedScopeSource: Array.isArray(result.checkedFiles) ? "executor" : "unreported",
     summary: safeMetadata(result.summary || {}), inputSnapshot: after, inputBefore: handle.record.inputSnapshot,
     changedDuringCheck: changed, artifacts: captureSnapshot({ projectRoot: options.projectRoot, targets: result.artifacts || [] }).files,
@@ -443,32 +491,36 @@ function readRecord(file, expectedPackage) {
   return data;
 }
 
-function allRecords(options) {
+function allRecords(options, eventId) {
   const location = storage(options);
   const locations = [{ ...location, directory: path.join(location.projectRoot, LEGACY_STORAGE[options.packageName]) }, location];
   const combined = locations.flatMap(item => {
     inspectAncestors(item.projectRoot, item.directory);
     if (!fs.existsSync(item.directory)) return [];
     const runIds = options.runId ? [assertRunId(options.runId)] : fs.readdirSync(item.directory).filter((name) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(name));
-    return runIds.flatMap(runId => recordsForRun(item, runId, options.packageName));
+    return runIds.flatMap(runId => recordsForRun(item, runId, options.packageName, eventId));
   });
   const records = [...new Map(combined.map(record => [record.eventId, record])).values()];
   return records.sort((left, right) => left.recordedAt.localeCompare(right.recordedAt) || left.eventId.localeCompare(right.eventId));
 }
 
-function recordsForRun(location, runId, packageName) {
+function recordsForRun(location, runId, packageName, eventId) {
   const directory = inspectAncestors(location.projectRoot, path.join(location.directory, runId));
   if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) return [];
-  return fs.readdirSync(directory).filter((name) => name.endsWith(".json")).map((name) => {
+  const names = fs.readdirSync(directory).filter((name) => name.endsWith(".json"));
+  // Older receipts used unrelated UUIDs. Never trust the filename as evidence.
+  const direct = eventId && names.find(name => name.endsWith(`-${eventId}.json`));
+  return (direct ? [direct] : names).map((name) => {
     const file = inspectAncestors(location.projectRoot, path.join(directory, name));
     const record = readRecord(file, packageName);
     if (record.runId !== runId) throw new Error("WL record runId does not match its directory");
     return record;
-  });
+  }).filter(record => !eventId || record.eventId === eventId);
 }
 
 function isFresh(record, options) {
   if (!record.inputSnapshot) return null;
+  if (options.recordFresh?.(record, options) === false) return false;
   if (!overridesFresh(record.resourceOverrides, options)) return false;
   return snapshotsFresh([record.inputSnapshot, record.ruleSnapshot, record.configSnapshot, record.checkedSnapshot], options);
 }
@@ -508,12 +560,21 @@ function snapshotsFresh(snapshots, options) {
 }
 
 function currentSnapshot(snapshot, options) {
-  return ["project-internal-realpath","authorized-read-realpath"].includes(snapshot.resolution) ? captureReadEvidence(options, snapshot.targets) : captureSnapshot({ projectRoot: options.projectRoot, targets: snapshot.targets });
+  return ["project-internal-realpath","authorized-read-realpath"].includes(snapshot.resolution) ? captureReadEvidence(options, snapshot.targets)
+    : captureSnapshot({ projectRoot: options.projectRoot, targets: snapshot.targets, evidenceBoundary: options.evidenceBoundary });
+}
+
+function requiredFileRules(plan) {
+  if (!plan) return [];
+  const ids = strings(plan.decision.requiredRules);
+  if (plan.packageName === "@agile-team/wl-skills-ui" && plan.decision.requiredChecks?.includes("scan")) return ids.filter(id => /^R\d+$/.test(id));
+  if (plan.packageName === "@agile-team/wl-skills-bd") return ids.filter(id => /^B\d+$/.test(id));
+  return [];
 }
 
 function pendingChecks(plan, tools) {
   const performed = new Set(tools.flatMap((record) => (record.checks || []).filter((check) => ["passed", "failed", "not-applicable"].includes(check.status)).map((check) => check.id)));
-  return strings(plan?.decision?.requiredChecks).filter((id) => !performed.has(id));
+  return strings([...(plan?.decision?.requiredChecks || []), ...requiredFileRules(plan)]).filter((id) => !performed.has(id));
 }
 
 function summarizeValidation(tools, pending, stale, unresolved) {
@@ -524,37 +585,89 @@ function summarizeValidation(tools, pending, stale, unresolved) {
   return tools.some((record) => record.validationStatus === "passed") ? "passed" : "not-applicable";
 }
 
+function latestTask(options) { return latestPlan(allRecords(options)); }
+
+function latestPlan(records) {
+  return records.findLast(record => record.kind === "task-decision");
+}
+
+function planEvidenceMatches(plan, evidenceBoundary) {
+  const scope = evidenceBoundary?.scope;
+  return !scope || plan.evidenceBoundary?.scope === scope;
+}
+
+function unscopedAudit(boundary, plan) { return !boundary?.scope && plan?.evidenceBoundary?.scope; }
+
+function scopeMismatch(plan, boundary) {
+  return plan && !planEvidenceMatches(plan, boundary);
+}
+
+function currentRecords(records, plan, { evidenceBoundary }) {
+  if (scopeMismatch(plan, evidenceBoundary)) return [plan];
+  if (unscopedAudit(evidenceBoundary, plan)) return records;
+  const scoped = records.filter(record => !evidenceBoundary?.scope || record.evidenceBoundary?.scope === evidenceBoundary.scope);
+  if (!plan) return scoped.filter(record => !record.planEventId && !record.evidenceBoundary?.planEventId);
+  const steps = new Map();
+  for (const item of scoped) {
+    if (item.kind === "task-decision") steps.set(item.stepId || item.eventId, item.eventId);
+  }
+  const active = new Set(steps.values());
+  // A pre-step tool with no plan link remains readable history, never new coverage.
+  return scoped.filter(item => active.has(item.kind === "task-decision" ? item.eventId : item.planEventId || item.evidenceBoundary?.planEventId));
+}
+
 function statusForRecords(records, options) {
-  const plan = records.filter((record) => record.kind === "task-decision").at(-1);
-  const history = records.filter((record) => record.kind === "tool-finished");
-  const tools = latestTools(history);
-  const started = records.filter((record) => record.kind === "tool-started");
-  const current = validationContext(plan, tools, options);
+  const plan = latestPlan(records);
+  const observed = currentRecords(records, plan, options);
+  const plans = observed.filter(record => record.kind === "task-decision");
+  const history = observed.filter((record) => record.kind === "tool-finished");
+  const tools = latestTools(history, options);
+  const started = observed.filter((record) => record.kind === "tool-started");
+  const historicalRecordsCount = records.length - observed.length;
   const failed = tools.some((record) => record.executionStatus === "failed");
+  const executionStatus = executionState(failed, started, history);
+  const current = validationContext(plans, tools, options, executionStatus);
   return attachNotice({
-    recordVersion: RECORD_VERSION, packageName: options.packageName, ...lastRecordContext(records.at(-1), options),
+    recordVersion: RECORD_VERSION, packageName: options.packageName, ...lastRecordContext(observed.at(-1), options),
     ...planContext(plan), records, tools,
-    executionStatus: executionState(failed, started, history),
+    ...(historicalRecordsCount ? { historicalRecordsCount } : {}),
+    executionStatus,
     ...current, stages: { selected: plan ? plan.decision.status : "unverified", hostDiscovered: "unverified", contentLoaded: "unverified", toolsExecuted: history.length },
   }, options);
 }
 
-function validationContext(plan, tools, options) {
+function validationContext(plans, tools, options, executionStatus) {
   const evidenceDiagnostics = [];
   options = { ...options, evidenceDiagnostics };
-  const pending = pendingChecks(plan, tools);
   const runtime = inspectRuntime(options.projectRoot,options);
-  const outdatedChecker = ['mismatch','invalid'].includes(runtime.status) || Boolean(options.packageVersion) && [...tools, ...plan ? [plan] : []].some((record) => record.packageVersion !== options.packageVersion);
-  const planStale = Boolean(plan) && !planInputsFresh(plan, options);
-  const stale = outdatedChecker || planStale || tools.some((record) => isFresh(record, options) === false);
+  const outdatedChecker = ["mismatch","invalid"].includes(runtime.status) || Boolean(options.packageVersion) && [...tools, ...plans].some((record) => record.packageVersion !== options.packageVersion);
+  const expired = new Set(tools.filter(record => isFresh(record, options) === false));
   const verifiers = tools.filter((record) => record.checks.length || record.validationStatus !== "unverified");
-  const scopeGaps = uncoveredScope(plan, verifiers, options);
-  const unresolvedDecision = Boolean(plan) && ["gap", "ambiguous", "needs-context"].includes(plan.decision.status);
-  const executionOrderUnverified = ambiguousExecutionOrder(tools);
-  return { validationStatus: summarizeValidation(verifiers, pending, stale, unresolvedDecision || scopeGaps.length > 0 || executionOrderUnverified), pendingChecks: pending, stale, outdatedChecker, planStale, scopeGaps, unresolvedDecision, executionOrderUnverified,runtime, evidenceDiagnostics };
+  const steps = plans.map(plan => {
+    const own = verifiers.filter(tool => (tool.planEventId || tool.evidenceBoundary?.planEventId) === plan.eventId);
+    const scopeGaps = uncoveredScope(plan, own, options);
+    const pending = strings([...pendingChecks(plan, own), ...scopeGaps.flatMap(gap => gap.missingRules || [])]);
+    const unresolved = ["gap", "ambiguous", "needs-context"].includes(plan.decision.status);
+    const planStale = !planInputsFresh(plan, options);
+    const stale = outdatedChecker || planStale || own.some(tool => expired.has(tool));
+    return { stepId: plan.stepId || plan.eventId, planEventId: plan.eventId, task: plan.task, targets: plan.targets,
+      skills: strings(plan.decision.selectedSkills), pendingChecks: pending, scopeGaps, planStale, unresolved,
+      validationStatus: summarizeValidation(own, pending, stale, unresolved || scopeGaps.length > 0 || ambiguousExecutionOrder(own, options)) };
+  });
+  const pending = strings(steps.flatMap(step => step.pendingChecks));
+  const scopeGaps = steps.flatMap(step => step.scopeGaps);
+  const planStale = steps.some(step => step.planStale);
+  const stale = outdatedChecker || planStale || expired.size > 0;
+  const unresolvedDecision = steps.some(step => step.unresolved);
+  const executionOrderUnverified = ambiguousExecutionOrder(tools, options);
+  const incomplete = unresolvedDecision || scopeGaps.length > 0 || executionOrderUnverified || executionStatus !== "completed"
+    || steps.some(step => step.validationStatus === "unverified");
+  return { validationStatus: summarizeValidation(verifiers, pending, stale, incomplete), pendingChecks: pending, taskSteps: steps,
+    stale, outdatedChecker, planStale, scopeGaps, unresolvedDecision, executionOrderUnverified, runtime, evidenceDiagnostics };
 }
 
-function planRootFresh(plan, options) {
+function planIdentityFresh(plan, options) {
+  if (!planEvidenceMatches(plan, options.evidenceBoundary)) return false;
   const recordedRoot = plan.decision.scope?.projectRoot || plan.notice?.projectRoot;
   if (recordedRoot) {
     try { if (fs.realpathSync(recordedRoot) !== fs.realpathSync(options.projectRoot || process.cwd())) return false; }
@@ -563,13 +676,39 @@ function planRootFresh(plan, options) {
   return true;
 }
 function planInputsFresh(plan, options) {
-  if (!planRootFresh(plan, options)) return false;
+  if (!planIdentityFresh(plan, options)) return false;
   if (!overridesFresh(plan.resourceOverrides, options)) return false;
   if(plan.decision.action?.mode === 'inspect' && !snapshotsFresh([plan.inputSnapshot],options))return false;
   if (!snapshotsFresh([plan.ruleSnapshot, plan.configSnapshot], options)) return false;
   if (!plan.decision.scope?.fingerprint) return true;
   const current = projectScope.resolveScope({ projectRoot: options.projectRoot, packageName: options.packageName, targets: plan.targets });
   return current.scope.fingerprint === plan.decision.scope.fingerprint;
+}
+
+function coverageByFile(tools, rules) {
+  const checked = new Map();
+  for (const record of tools) {
+    if (!record.checks.length) continue;
+    const ids = record.checks.filter(check => ["passed","failed","not-applicable"].includes(check.status)).map(check => check.id);
+    for (const file of record.checkedFiles || []) {
+      if (!checked.has(file.path)) checked.set(file.path, new Set());
+      if (rules.length) for (const id of ids) checked.get(file.path).add(id);
+    }
+  }
+  return checked;
+}
+
+function coverageGaps(current, relevant, checked, rules, options, plan) {
+  const gaps = [];
+  for (const file of current.files.filter(relevant)) {
+    const seen = checked.get(file.path);
+    if (!seen) gaps.push({ path: file.path, reason: "task-target-not-checked" });
+    else {
+      const missingRules = rules.filter(id => !seen.has(id) && options.scopeRuleRelevant?.(file.path, id, plan) !== false);
+      if (missingRules.length) gaps.push({ path: file.path, reason: "task-rules-not-checked", missingRules });
+    }
+  }
+  return [...gaps, ...current.omitted];
 }
 
 function uncoveredScope(plan, tools, options) {
@@ -581,9 +720,11 @@ function uncoveredScope(plan, tools, options) {
   }).filter(Boolean));
   const targets = plan.targets.filter((target) => !rulePaths.has(readEvidencePath(root, target)));
   if (!targets.length) return [];
-  const current = captureSnapshot({ projectRoot: root, targets });
-  const checked = new Set(tools.filter((record) => record.checks.length).flatMap((record) => (record.checkedFiles || []).map((file) => file.path)));
-  return [...current.files.filter((file) => !checked.has(file.path)).map((file) => ({ path: file.path, reason: "task-target-not-checked" })), ...current.omitted];
+  const current = captureSnapshot({ projectRoot: root, targets, evidenceBoundary: options.evidenceBoundary });
+  const rules = requiredFileRules(plan);
+  const checked = coverageByFile(tools, rules);
+  const relevant = typeof options.scopeFileRelevant === "function" ? file => options.scopeFileRelevant(file.path, plan) : () => true;
+  return coverageGaps(current, relevant, checked, rules, options, plan);
 }
 
 function planContext(plan) {
@@ -602,19 +743,72 @@ function executionState(failed, started, history) {
   return history.length ? "completed" : "not-executed";
 }
 
-function latestTools(history) {
+function currentToolKey(record, options) {
+  const key = options.currentToolKey?.(record) || record.tool + ":" + JSON.stringify(record.targets);
+  return (record.planEventId || "") + ":" + key;
+}
+
+function decisiveCheck(check, verifiedAbsences) {
+  // Absence must be established by the checker from the current source.
+  // A generic not-applicable (including a suppressed error) is insufficient.
+  return ["passed","failed"].includes(check.status)
+    || (check.status === "not-applicable" && verifiedAbsences?.has(check.id));
+}
+
+// A skipped or exempted rule must not erase a previous failure. It can
+// replace an older skip of the same kind when a full check is repeated.
+function keepCheck(byRule, check, files, time, verifiedAbsences) {
+  if (!byRule.has(check.id)) byRule.set(check.id, new Map());
+  const newer = byRule.get(check.id);
+  const decisive = decisiveCheck(check, verifiedAbsences);
+  let active = false;
+  for (const file of files) {
+    const previous = newer.get(file);
+    if (!previous || previous.time === time || (!previous.decisive && previous.status !== check.status)) active = true;
+    if (!previous || (!previous.decisive && decisive)) newer.set(file, {time, decisive, status:check.status});
+  }
+  return active;
+}
+
+function mergeRuleRuns(history, latest, options) {
+  // Partial rule runs are independent. Retain older checks not superseded by
+  // newer evidence for the same rule and every previously covered file.
+  const scans = history.filter(record => record.checks?.some(check => /^(?:R|B)\d+$/.test(check.id)));
+  if (scans.length < 2) return latest;
+  const scanSet = new Set(scans);
+  const kept = latest.filter(record => !scanSet.has(record));
+  const coverage = new Map();
+  for (const record of scans.sort((a,b) => executionOrder(b).localeCompare(executionOrder(a)))) {
+    const key = currentToolKey(record, options);
+    const files = (record.checkedFiles || []).map(file => file.path);
+    if (!coverage.has(key)) coverage.set(key, new Map());
+    const byRule = coverage.get(key);
+    const verified = options.verifiedAbsences?.(record);
+    const remaining = record.checks.filter(check => keepCheck(byRule, check, files.length ? files : ["*"], executionOrder(record), verified));
+    if (remaining.length === record.checks.length) kept.push(record);
+    else if (remaining.length) {
+      const wasRuleFailure = record.checks.some(check => check.status === "failed");
+      const state = wasRuleFailure ? validationState("passed", remaining, record.inputSnapshot, record.changedDuringCheck) : record.validationStatus;
+      kept.push({ ...record, checks: remaining, validationStatus: state });
+    }
+  }
+  return kept.sort((a,b) => executionOrder(a).localeCompare(executionOrder(b)));
+}
+
+function latestTools(history, options) {
   const result = new Map();
   for (const record of history) {
-    const key = `${record.tool}:${JSON.stringify(record.targets)}`;
+    const key = currentToolKey(record, options);
     const previous = result.get(key);
     if (!previous || executionOrder(record) > executionOrder(previous[0])) result.set(key, [record]);
     else if (executionOrder(record) === executionOrder(previous[0])) previous.push(record);
   }
-  return [...result.values()].flat();
+  const latest = [...result.values()].flat();
+  return mergeRuleRuns(history, latest, options);
 }
 
-function ambiguousExecutionOrder(tools) {
-  const keys = tools.map((record) => `${record.tool}:${JSON.stringify(record.targets)}`);
+function ambiguousExecutionOrder(tools, options) {
+  const keys = tools.map((record) => currentToolKey(record, options) + ":" + executionOrder(record));
   return new Set(keys).size !== keys.length;
 }
 
@@ -622,10 +816,32 @@ function executionOrder(record) {
   return record.executionStartedAt || record.recordedAt;
 }
 
+// An immutable event is not a fresh status. Do not evaluate it with today's
+// profile, re-run checks or infer an implicit "latest" run.
+function readEvent(options) {
+  const { runId, eventId, packageName } = options;
+  if (typeof runId !== "string" || typeof eventId !== "string" || !runId || !eventId) {
+    throw new Error("读取单条历史记录需要明确提供 runId 和 eventId。");
+  }
+  assertRunId(runId);
+  assertRunId(eventId);
+  const [record] = allRecords(options, eventId);
+  if (!record) throw new Error("本项目、本包的指定任务中找不到该事件，请核对 runId 和 eventId。");
+  const { packageVersion, decision, tool, recordedAt } = record;
+  const subject = tool || strings(decision?.selectedSkills).join("、") || record.kind;
+  const notice = {
+    schemaVersion: 1, packageName, packageVersion, runId, decision: "history",
+    skills: strings(decision?.selectedSkills), rules: [], requiredChecks: [],
+    executionStatus: "not-executed", validationStatus: "unverified", displayEvidence: "unverified",
+    summary: `历史记录 ${packageName}@${packageVersion} · ${recordedAt} · ${summaryValue(subject, 128)}\nrunId=${runId} eventId=${eventId}。仅查看当时的证据，未重新验证当前项目。查看当前结果请只传 runId。`,
+  };
+  return { packageName, packageVersion, runId, eventId, historyOnly: true, ready: false, notice, records: [record] };
+}
+
 function readStatus(options) {
   const records = allRecords(options);
   const runId = options.runId || records.at(-1)?.runId;
-  return { ...statusForRecords(records.filter((record) => record.runId === runId), options), currentScope: projectScope.resolveScope({ projectRoot: options.projectRoot, packageName: options.packageName }).scope };
+  return { ...statusForRecords(records.filter((record) => record.runId === runId), { ...options, runId }), currentScope: projectScope.resolveScope({ projectRoot: options.projectRoot, packageName: options.packageName }).scope };
 }
 
 function listGaps(options) {
@@ -738,6 +954,7 @@ function inspectHostGateway(root, relative, packageName, limits) {
 }
 
 function discoveryCoverage(root, profile) {
+  const restrictionFor = projectSkillPolicy(root, profile);
   const packages = Object.keys(projectScope.MANIFESTS).map(key => {
     const packageName = `@agile-team/wl-skills-${key}`;
     try {
@@ -746,10 +963,11 @@ function discoveryCoverage(root, profile) {
       const runtime = inspectRuntime(root, { packageName });
       const {scope} = projectScope.resolveScope({ projectRoot: root, packageName });
       const installed = Boolean(runtime.distributedVersion || runtime.localVersion || runtime.declaredVersion || scope.adopted);
-      return { key, packageName, installed, adopted: scope.adopted, scopeStatus: scope.status, scopeReason: scope.reason,
+      const restriction = restrictionFor("wl-skills-" + key);
+      return { key, packageName, installed, adopted: scope.adopted, scopeStatus: scope.status, scopeReason: scope.reason, restriction,
         distributedVersion: runtime.distributedVersion, localVersion: runtime.localVersion, declaredVersion: runtime.declaredVersion,
         discoverableCandidate: entries.some(entry => entry.frontmatter?.valid === true),
-        entryStatus: entries.some(entry => ["invalid", "modified", "untracked"].includes(entry.status)) ? "needs-review" : entries.some(entry => entry.status === "present") ? "present" : "missing", entries };
+        entryStatus: coverageEntryStatus(entries, restriction), entries };
     } catch (error) { return { key, packageName, entryStatus: "unverified", reason: safeText(error.message), entries: [] }; }
   });
   return { evidenceLevel: "current-project-static-files", scope: "current-project-host-roots-only", recursive: false,
@@ -762,27 +980,41 @@ function discoveryCoverage(root, profile) {
     note: "只列当前项目各包的安装与入口条件；未接入的包不会自动安装。父目录、用户级目录、宿主配置中的附加目录及当前会话实际列表需另行核验。" };
 }
 
-function installedMcpRecords(root, packageName) {
+function coverageEntryStatus(entries, restriction) {
+  if (entries.some(entry => ["invalid", "modified", "untracked"].includes(entry.status))) return "needs-review";
+  if (!entries.some(entry => entry.status === "present")) return "missing";
+  return restriction ? "needs-review" : "present";
+}
+
+function installedMcpManifest(root, packageName) {
   try {
     const file = path.join(root, installedManifestPath(root, packageName));
     if (fs.realpathSync(file) !== file) return {};
     const stat = fs.statSync(file);
     if (!stat.isFile() || stat.size > 1024 * 1024) return {};
-    const { package: recordedPackage, managedMcp } = JSON.parse(fs.readFileSync(file, "utf8"));
-    if ((recordedPackage && recordedPackage !== packageName) || managedMcp?.layoutVersion !== 1) return {};
-    return managedMcp.records ?? {};
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (manifest.package && manifest.package !== packageName) return {};
+    return manifest;
   } catch { return {}; }
+}
+
+function mcpStatus(profile, actual, requested) {
+  if (profile.status !== "known") return "needs-host";
+  if (["not-provided", "unsupported-manual"].includes(actual)) return actual;
+  return requested ? actual : "not-requested";
 }
 
 function inspectMcpConfiguration(root, files, profile, packageName) {
   try {
-    const { value, configPath } = readProjectConfig(root);
-    const requested = typeof value.mcp === "boolean" ? value.mcp : null;
+    const recorded = installedMcpManifest(root, packageName);
+    const policy = resolveIntegration({ projectRoot: root, recorded, packageKey: packageName.replace("@agile-team/wl-skills-", "") });
+    const requested = selectedMcpHosts(policy).includes(profile.hostId);
     const actual = require("./mcp-config.cjs").inspectMcpConfiguration({ projectRoot: root, packageName, host: profile.hostId || profile.requested,
-      previous: installedMcpRecords(root, packageName) });
-    const status = profile.status !== "known" ? "needs-host" : actual.status === "not-provided" ? actual.status : requested === false ? "not-requested"
-      : requested === null && actual.status === "missing" ? "unspecified" : actual.status;
-    return { ...actual, requested, status, configurationStatus: actual.status, configPath, candidateFiles: files.map(file => file.path) };
+      previous: recorded.managedMcp?.layoutVersion === 1 ? recorded.managedMcp.records ?? {} : {} });
+    const status = mcpStatus(profile, actual.status, requested);
+    if (!requested) delete actual.manual;
+    return { ...actual, requested, status, configurationStatus: actual.status, configPath: policy.configPath, candidateFiles: files.map(file => file.path),
+      excludedByScope: policy.mcp && status === "not-requested" };
   } catch (error) { return { requested: null, status: "invalid-project-config", contentsInspected: false, connection: "unverified", reason: safeText(error.message) }; }
 }
 
@@ -800,25 +1032,103 @@ function inspectInstructionEntry(root, relative, limit, packageName) {
   return { ...entry, packageGuidance: linked ? "explicit-reference" : "unverified" };
 }
 
+// Read-only hints for an aggregate directory. Never use children as the
+// current project's skills, and never launch a child project's executable.
+function childProjectHints(root, profile) {
+  const projects = [];
+  const ignored = new Set(["node_modules", "dist", "target", "coverage", "build", "vendor"]);
+  let scanned = 0;
+  for (const entry of fs.readdirSync(root, {withFileTypes:true})) {
+    if (!entry.isDirectory() || entry.name.startsWith(".") || ignored.has(entry.name)) continue;
+    if (++scanned > 100 || projects.length >= 24) return { projects, truncated: true };
+    const child = path.join(root, entry.name);
+    if (!["package.json","pom.xml",".wl-skills-scope.json"].some(file => fs.existsSync(path.join(child,file)))) continue;
+    try {
+      const packages = discoveryCoverage(child, profile).packages.filter(item => item.installed && item.scopeStatus === "applicable").map(item => {
+        const host = resolveHostProfile(profile.hostId || profile.requested, item.packageName);
+        const mcp = inspectMcpConfiguration(child, [], host, item.packageName);
+        return { key:item.key, entry:item.entryStatus, runtime:item.localVersion, manifest:item.distributedVersion,
+          version:inspectRuntime(child, {packageName:item.packageName}).status, mcp:mcp.status, connection:"unverified" };
+      });
+      if (packages.length) projects.push({ directory: entry.name, packages });
+    } catch { projects.push({ directory: entry.name, packages: [], status: "unverified" }); }
+  }
+  return { projects, truncated: false };
+}
+
+function addChildProjects(report, scope, root, profile) {
+  if (scope.status !== "applicable" && ["workspace-project-type-needs-context","package-not-adopted-in-target-project","workspace-root"].includes(scope.reason)) {
+    report.childProjects = childProjectHints(root, profile);
+  }
+}
+
+function skillSettingsValid(skills) {
+  if (!skills || typeof skills !== "object" || Array.isArray(skills)) return false;
+  if (skills.enabled !== undefined && typeof skills.enabled !== "boolean") return false;
+  return skills.disabled === undefined || (Array.isArray(skills.disabled) && skills.disabled.every(id => typeof id === "string"));
+}
+
+function skillRestriction(skills, name) {
+  if (skills.enabled !== false && !skills.disabled?.includes(name)) return null;
+  return { code: "project-skill-disabled", message: `Gemini 项目设置已停用${skills.enabled === false ? "技能" : name}。请先核对团队要求，重新安装不会修改此设置。` };
+}
+
+// Only inspect project overrides. Never start a CLI to diagnose its skills:
+// even listing skills can start every MCP that a trusted project configured.
+function projectSkillPolicy(root, profile) {
+  const unrestricted = () => null;
+  if (profile.hostId !== "gemini") return unrestricted;
+  const invalid = () => ({ code: "review-skill-settings", message: "请检查 .gemini/settings.json 中的技能配置，当前无法确认是否启用。" });
+  try {
+    const relative = profile.mcpConfigFiles[0];
+    const file = readEvidencePath(root, relative);
+    if (!fs.existsSync(file)) return unrestricted;
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return invalid;
+    const { skills } = require("./mcp-config-format.cjs").document(fs.readFileSync(file, "utf8"), "jsonc", relative);
+    if (skills === undefined) return unrestricted;
+    return skillSettingsValid(skills) ? name => skillRestriction(skills, name) : invalid;
+  } catch { return invalid; }
+}
+
+function primaryGateway(gateways, root, options, hostId) {
+  // TRAE resolves its own same-name skill first, even when that skill is user-owned.
+  if (hostId === "trae" && gateways[0].status !== "missing") return gateways[0];
+  if (gateways.length) return gateways.find(item => item.status === "present") || gateways.find(item => item.status !== "missing") || gateways[0];
+  if (options.gatewayPath && (!options.host || options.host === "unspecified")) return inspectHostFile(root, options.gatewayPath, Infinity, options.packageName);
+  return null;
+}
+function guidanceStatus(profile, entries) {
+  if (profile.status !== "known") return "unverified";
+  if (entries.some(entry => entry.packageGuidance !== "unverified")) return "ready";
+  return profile.entryFiles.length ? "incomplete" : "optional";
+}
 function doctorHost(options) {
   const root = fs.realpathSync(path.resolve(options.projectRoot || process.cwd()));
   const { scope } = projectScope.resolveScope({ projectRoot: root, packageName: options.packageName });
   const profile = resolveHostProfile(options.host, options.packageName);
   const maximum = options.maxInstructionBytes || 32768;
   const inspect = (relative, limit) => inspectHostFile(root, relative, limit, options.packageName);
-  const entries = profile.entryFiles.map((relative) => inspectInstructionEntry(root, relative, maximum, options.packageName));
+  const entries = [...profile.entryFiles, ...(profile.optionalEntryFiles || [])].map((relative) => inspectInstructionEntry(root, relative, maximum, options.packageName));
   const gateways = profile.gatewayPaths.map((relative) => inspectHostGateway(root, relative, options.packageName, profile.discoveryRules || {}));
   const mcpConfigs = profile.mcpConfigFiles.map((relative) => inspect(relative, Infinity));
   const mcpConfiguration = inspectMcpConfiguration(root, mcpConfigs, profile, options.packageName);
   const skills = strings(options.skillPaths).map((relative) => inspectHostFile(root, relative, Infinity,options.packageName));
-  const gateway = options.gatewayPath ? gateways.find(item => item.path === options.gatewayPath) || inspectHostFile(root, options.gatewayPath, Infinity,options.packageName) : null;
+  const gateway = primaryGateway(gateways, root, options, profile.hostId);
   const warnings = entries.filter((entry) => entry.oversized).map((entry) => `${entry.path} 超过 ${maximum} 字节参考预算；请核对宿主实际配置与内容加载范围`);
   const runtime = inspectRuntime(root, options);
   const coverage = discoveryCoverage(root, profile);
   warnings.push(...runtime.warnings);
-  const instructionReadiness = profile.status !== "known" ? "unverified" : entries.some((entry) => entry.packageGuidance !== "unverified") ? "ready" : "incomplete";
+  const instructionReadiness = guidanceStatus(profile, entries);
   if (scope.status === "applicable" && instructionReadiness === "incomplete") warnings.push("项目规则中未核实本包任务引导；仍可检查原生技能列表并显式选择。");
   const report = { recordVersion: RECORD_VERSION, packageName: options.packageName, packageVersion: options.packageVersion, host: options.host || "unspecified", hostId: profile.hostId, hostProfile: profile, projectRoot: root, scope, entries, skills, gateway, gateways, discoveryCoverage: coverage, mcpConfigs, mcpConfiguration, runtime, entryReadiness: hostEntryReadiness(scope, profile, gateways, skills, runtime), instructionReadiness, hostDiscovery: "unverified", mcpConnection: "unverified", contentLoaded: "unverified", launchCwd: "unverified", warnings, instructionBudgetSource: "reference-default-not-observed-host-config" };
+  const restriction = coverage.packages.find(item => item.packageName === options.packageName)?.restriction;
+  if (restriction && scope.status === "applicable") {
+    report.entryReadiness = "incomplete";
+    report.skillRestriction = restriction;
+    warnings.push(restriction.message);
+  }
+  addChildProjects(report, scope, root, profile);
   report.nextActions = hostNextActions(report);
   warnings.push(...report.nextActions.filter((action) => action.code === "duplicate-host-gateway").map((action) => `${action.code}：${action.message}`));
   report.summary = hostSummary(report);
@@ -836,19 +1146,34 @@ function hostReady(gateways, skills, runtime) {
 }
 
 function duplicateHostGatewayActions(report) {
-  if (report.hostId !== "zcode") return [];
+  const reason = {
+    gemini: "Gemini CLI 同级优先使用 .agents/skills，另一个同名入口可能被遮蔽。",
+    zcode: "ZCode 的多个候选入口声明同名技能，当前会话是否重复加载仍未验证。",
+    trae: "TRAE 优先使用 .trae/skills 中的同名技能，可能覆盖本包的共享入口。",
+  }[report.hostId];
+  if (!reason) return [];
   const files = report.gateways.filter((file) => file.frontmatter?.valid).map((file) => file.path);
   if (files.length < 2) return [];
-  return [{ code: "duplicate-host-gateway", message: "ZCode 的多个候选入口声明同名技能；当前会话是否重复加载仍未验证。请核对实际来源并保留一个入口，诊断不会自动删除用户内容。", files }];
+  return [{ code: "duplicate-host-gateway", message: reason + "请核对实际来源并保留一个入口，诊断不会自动删除用户内容。", files }];
+}
+
+function mcpUpdateAction(report) {
+  const disabled = report.mcpConfiguration.status === "not-requested";
+  const action = disabled ? "项目已保存关闭 MCP 自动配置的设置。需要恢复时执行本包 update --mcp。" : "缺少本包的 MCP 服务配置。运行本包 update 即可补齐。";
+  const confirm = report.packageName === "@agile-team/wl-skills-bd" ? "预览后用原参数加 --confirm --plan-hash <planHash> 确认写入。" : "";
+  return { code: disabled ? "optional-mcp" : "configure-selected-host-mcp", files: report.mcpConfiguration.files,
+    message: action + confirm + "更新后重载客户端并核对工具列表。", ...localCommand(report, "update", disabled ? ["--mcp"] : []) };
 }
 
 function mcpConfigurationActions(report) {
+  if (report.mcpConfiguration.excludedByScope) return [{ code: "mcp-out-of-scope", message: "该宿主不在本包的 MCP 启用范围。可使用本地 CLI。如需调整，请核对项目和本包的 hosts 与 mcpHosts。" }];
   if (report.mcpConfiguration.status === "managed-project-relocated") return [managedMcpRepairAction(report)];
-  if (["unspecified", "not-requested"].includes(report.mcpConfiguration.status) && report.hostProfile.mcpLayout && report.mcpConfiguration.configurationStatus !== "not-provided") {
-    return [{ code: "optional-mcp", message: "可先通过项目本地 CLI 使用本包。需要在宿主调用 MCP 时，用本包 update 显式启用 --mcp，并保留项目已选择的其他宿主。" }];
+  if (["not-requested", "missing", "missing-server"].includes(report.mcpConfiguration.status)) return [mcpUpdateAction(report)];
+  if (report.mcpConfiguration.status === "unsupported-manual") {
+    if (!report.mcpConfiguration.requested) return [];
+    if (!report.mcpConfiguration.manual) return [{ code: "install-local-mcp-runtime", message: "当前项目未找到匹配的 MCP 执行器。先核对本包安装路径，再在客户端配置服务。" }];
+    return [{ code: "configure-host-mcp-manually", message: "可直接使用本包 CLI。需要 MCP 时，请在客户端按示例添加本地服务，核对项目范围和连接状态。本包不会改写全局设置。" }];
   }
-  if (["missing", "missing-server"].includes(report.mcpConfiguration.status)) return [{ code: "configure-selected-host-mcp", message: "尚未配置本宿主对应的本包服务；使用本包 update 与所选 hosts 生成项目配置，再在实际宿主验证连接和工具列表。", files: report.mcpConfiguration.files }];
-  if (report.mcpConfiguration.status === "unsupported-manual") return [{ code: "configure-host-mcp-manually", message: "该宿主尚无已核实的项目级自动配置协议；请在宿主 MCP 设置中添加本包服务，随后实际验证连接。不会猜测路径或改写全局设置。" }];
   if (report.mcpConfiguration.status === "runtime-missing") return [{ code: "install-local-mcp-runtime", message: "本包 MCP 配置已检查，但本地执行器缺失或身份不符；先在本项目安装对应 npm 包，再验证连接。", files: report.mcpConfiguration.files }];
   if (["invalid", "different-launch", "ambiguous", "disabled"].includes(report.mcpConfiguration.status)) return [{ code: "review-host-mcp-configuration", message: "本包服务配置存在语法、启动目标、启用状态或多配置冲突；请核对诊断并保留需要的自定义设置，再验证连接。", files: report.mcpConfiguration.files }];
   if (report.mcpConfiguration.status === "invalid-project-config") return [{ code: "review-mcp-project-config", message: "项目接入配置不可读，MCP 请求状态未确认；先修复配置再诊断。" }];
@@ -876,41 +1201,75 @@ function standaloneRouteActions(report) {
     : "项目内未核实同版本 CLI。按本包原生入口核对是否有同版本离线执行器或已连接的同版本 MCP。", ...route }];
 }
 
-function hostNextActions(report) {
+function projectSelectionActions(report) {
+  if (report.childProjects?.projects.length) {
+    const matches = report.childProjects.projects.filter(project => project.packages.some(item => report.packageName.endsWith("-" + item.key)));
+    if (matches.length) return [{ code:"select-applicable-project", message:"请打开已接入本包的子项目 " + summaryList(matches.map(item => item.directory),3) + "，再核对宿主技能和 MCP 连接。不会在父目录安装或执行。" }];
+  }
   if (report.scope.status !== "applicable") return [{ code: "select-applicable-project", message: `${projectScope.excludedDecision(report.scope).reason}；请在实际已接入且适用的项目根重新诊断。` }];
+}
+
+function hostNextActions(report) {
+  if (report.scope.status !== "applicable") return projectSelectionActions(report);
   const profile = report.hostProfile;
   if (profile.status !== "known") return [{ code: "select-host", message: profile.message }];
   const actions = [];
+  const alignment = runtimeAction(report.runtime);
+  if (alignment) actions.push(alignment);
+  if (report.skillRestriction) actions.push(report.skillRestriction);
   actions.push(...duplicateHostGatewayActions(report));
   const missing = report.skills.filter((file) => file.status !== "present").map((file) => file.path);
   if (report.gateways.every((file) => file.status === "missing")) missing.push(...profile.gatewayPaths);
   const invalid = report.gateways.filter(file => ["invalid", "modified", "untracked"].includes(file.status));
   if (invalid.length) actions.push({ code: "review-host-gateway", message: "技能入口声明无效、与安装基线不同或尚无受管来源记录；核对 name、description、正文及来源后再同步，保留用户内容，不将同名文件存在视为本包能力就绪。", files: invalid.map(file => file.path) });
   if (missing.length) actions.push({ code: "repair-host-assets", message: "使用本包正常 update 同步目标宿主入口，保留用户自有规则，然后重新诊断。", files: strings(missing) });
-  if (report.instructionReadiness !== "ready") actions.push({ code: "sync-instruction-entries", message: "未核实本包规则引导。使用本包 update 补齐目标宿主的入口后，在项目根重新开启会话。", files: report.entries.filter((entry) => entry.packageGuidance === "unverified").map((entry) => entry.path) });
-  if (["mismatch", "invalid"].includes(report.runtime.status)) actions.push({ code: "align-runtime", message: "先对齐本包分发规范、本地依赖与当前执行器版本，再刷新宿主。" });
+  if (report.instructionReadiness === "incomplete") actions.push({ code: "sync-instruction-entries", message: "未核实本包规则引导。使用本包 update 补齐目标宿主的入口后，在项目根重新开启会话。", files: profile.entryFiles });
   actions.push(...mcpConfigurationActions(report));
   actions.push({ code: "open-project-session", message: `在实际项目 ${report.projectRoot} 打开或重新加载宿主会话，核对当前工作目录、项目受信任及技能启用状态；本工具没有观察到宿主启动目录。` });
   actions.push(...profile.activation.map((message) => ({ code: "activate-skill", message })));
   actions.push(...profile.help.map((message) => ({ code: "verify-host-session", message })));
-  if (report.mcpConfigs.some((file) => file.status === "present")) actions.push({ code: "verify-mcp-connection", message: "发现 MCP 配置文件；请在宿主中单独核对连接和工具列表，配置存在不代表连接成功。" });
+  if (report.mcpConfiguration.status === "configured") actions.push({ code: "verify-mcp-connection", message: "已核对本包服务配置，请在客户端确认连接和工具列表。" });
   actions.push(...standaloneRouteActions(report));
   return actions;
 }
 
 function hostSummary(report) {
   const identity = `${report.packageName.replace("@agile-team/wl-skills-", "")}@${report.packageVersion || "未知"}`;
-  const entry = { ready: "静态入口就绪，当前会话是否加载仍待验证", incomplete: "静态入口不完整或版本未对齐", "needs-host": "需要指定实际宿主或 VS Code 插件", unsupported: "宿主未支持或名称无法识别", "not-applicable": "目标项目不适用本包", "needs-context": "目标项目范围需要确认" }[report.entryReadiness];
-  return `[WL 宿主诊断] ${identity}；${report.hostProfile.name}；${entry}${report.hostProfile.discoveryMode === "rule-guidance" ? "；仅核实规则引导，原生技能须在宿主中另行导入与验证" : ""}`;
+  const entry = { ready: "技能入口已核对，加载待验证", incomplete: "技能入口或版本待核对", "needs-host": "需要指定实际宿主或 VS Code 插件", unsupported: "宿主未支持或名称无法识别", "not-applicable": "目标项目不适用本包", "needs-context": "目标项目范围需要确认" }[report.entryReadiness];
+  const label = `[WL 宿主诊断] ${identity}；${report.hostProfile.name}；${entry}`;
+  if (!["ready", "incomplete"].includes(report.entryReadiness)) return label;
+  const config = report.mcpConfiguration;
+  if (config.status === "not-provided") return label + "；本包通过技能和命令行运行";
+  if (config.requested === false) return label + "；未选用此宿主的 MCP";
+  const message = {
+    "managed-project-relocated": "MCP 仍指向旧目录，请在新目录预览修复",
+    "unsupported-manual": "MCP 需在客户端手动添加",
+    "runtime-missing": "MCP 执行器缺失或不匹配",
+    configured: report.hostId === "trae" ? "MCP 已配置，请在 TRAE 启用项目级 MCP 并核对连接" : "MCP 已配置，连接待验证",
+    missing: "MCP 尚未配置", "missing-server": "缺少本包 MCP 服务", disabled: "MCP 服务已停用",
+  }[config.status];
+  return label + "；" + (message || "MCP 配置异常，请核对启动项");
+}
+
+function childProjectsText(hints) {
+  if (!hints) return "";
+  return hints.projects.map(project => "\n" + project.directory + " · " + (project.packages.map(item =>
+    item.key + " 入口=" + item.entry + " 执行器=" + (item.runtime || "未找到") + " 版本=" + item.version + " MCP配置=" + item.mcp
+  ).join(" / ") || "待核对")).join("") + (hints.truncated ? "\n仅显示部分直接子目录，请在目标项目内复核。" : "");
+}
+
+function mcpDiagnosticText(config) {
+  return `\nMCP配置：${config?.status || "unverified"}（服务项与启动目标按格式检查，连接仍需实际握手）`
+    + (config?.manual ? "\n手动配置示例：" + JSON.stringify(config.manual) : "");
 }
 
 function formatHostDiagnostic(report) {
   const paths = (files) => files.map((file) => `${file.path}=${file.status}`).join("、") || "未适用";
   return `${report.summary || hostSummary(report)}\n项目=${report.projectRoot}；host=${report.hostId || report.host}；entryReadiness=${report.entryReadiness}；scope=${report.scope?.status || "unverified"}`
-    + `\n宿主入口：${paths(report.gateways || [])}\n规则入口：${formatInstructionEntries(report.entries)}`
-    + discoveryCoverageText(report)
-    + `\nMCP配置：${report.mcpConfiguration?.status || "unverified"}（服务项与启动目标按格式检查；连接仍需实际握手）`
-    + runtimeText(report.runtime)
+    + `\n宿主入口：${paths(report.gateways || [])}\n规则入口：${report.instructionReadiness === "optional" ? "原生技能不需要额外规则文件" : formatInstructionEntries(report.entries)}`
+    + discoveryCoverageText(report) + childProjectsText(report.childProjects)
+    + mcpDiagnosticText(report.mcpConfiguration)
+    + runtimeText(report)
     + `\n证据边界：宿主发现=${report.hostDiscovery}；模型读取=${report.contentLoaded}；MCP连接=${report.mcpConnection}；宿主启动目录=${report.launchCwd || "unverified"}`
     + nextActionText(report);
 }
@@ -925,16 +1284,46 @@ function discoveryCoverageText(report) {
     + (report.hostId === "zcode" ? "\nZCode发现范围：不会递归扫描所有子项目；请打开实际项目并在 Settings → Skills 刷新、核对启用。描述超1024字符会被丢弃；自动匹配只使用前250字符，预算超限可退化为仅名称。" : "")
     + "\n此清单只核对当前项目文件，父目录/全局/附加目录及宿主实际加载仍待核验。";
 }
-function runtimeVersion(root, relative, diagnostics,packageName) {
-  try { const value = JSON.parse(fs.readFileSync(readEvidencePath(root, relative,packageName), "utf8")).version; if (typeof value !== "string" || !value.trim()) throw new Error("version 必须是非空字符串"); return value; }
-  catch (error) { if (error.code !== "ENOENT") diagnostics.push(`${relative}: ${error.message}`); return null; }
+function runtimeVersion(root, relative, diagnostics, packageName) {
+  try {
+    const value = JSON.parse(fs.readFileSync(readEvidencePath(root, relative, packageName), "utf8"))?.version;
+    if (typeof value === "string" && value.trim()) return value;
+    diagnostics.push(`${relative} 的 version 缺失或无效`);
+  } catch (error) {
+    if (error.code !== "ENOENT") diagnostics.push(`${relative} ${error instanceof SyntaxError ? "不是有效的 JSON" : "无法读取"}`);
+  }
+  return null;
 }
 function declaredDependency(root, packageName) {
-  try { const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")); return pkg.dependencies?.[packageName] || pkg.devDependencies?.[packageName] || null; }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+    return pkg.optionalDependencies?.[packageName] || pkg.dependencies?.[packageName] || pkg.devDependencies?.[packageName] || null;
+  }
   catch { return null; }
 }
-function runtimeMismatch(versions, declared, local) {
-  return strings(versions).length > 1 || Boolean(local && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(declared || "") && declared !== local);
+function mismatchedPin(local, declared) {
+  // Ranges, workspace links and aliases are resolved by the project's package manager.
+  return local && typeof declared === "string" && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(declared) && declared !== local;
+}
+function mismatchSuggestion(pin, entry, local) {
+  if (pin) return "先核对本包的精确版本声明与锁文件，按项目约定恢复依赖后复查。";
+  if (entry && local && entry !== local) return "先确认项目要使用的版本。若以已装依赖为准，用该版本预览本包 update，核对入口变更后再同步。";
+  const source = local ? "项目依赖" : "项目入口";
+  return `改用与${source}一致的 CLI 或 MCP 重新判定。${local ? "" : "如需升级，先预览本包更新。"}`;
+}
+function runtimeIssue({ distributedVersion: entry, localVersion: local, runningVersion: runner, declaredVersion: declared, diagnostics }) {
+  const pin = mismatchedPin(local, declared);
+  if (!pin && strings([entry, local, runner]).length <= 1) {
+    if (!diagnostics.length) return null;
+    return { status: "invalid", reason: diagnostics.join("，"), suggestion: "核对上述文件的内容和读取权限，修复后重新判定。" };
+  }
+  const versions = [pin && `项目声明 ${declared}`, entry && `项目入口 ${entry}`, local && `项目依赖 ${local}`, runner && `本次执行器 ${runner}`];
+  const reason = "版本不一致（" + versions.filter(Boolean).map(value => summaryValue(value, 96)).join("，") + "）";
+  return { status: "mismatch", reason, suggestion: mismatchSuggestion(pin, entry, local) };
+}
+function runtimeAction(runtime) {
+  if (!runtime?.issue) return null;
+  return { code: "align-runtime", message: `${runtime.issue.reason}。${runtime.issue.suggestion}` };
 }
 function inspectRuntime(root, options) {
   root = fs.realpathSync(path.resolve(root));
@@ -943,10 +1332,10 @@ function inspectRuntime(root, options) {
   const distributedVersion = runtimeVersion(root, manifestPath, diagnostics);
   const localVersion = runtimeVersion(root, `node_modules/${options.packageName}/package.json`, diagnostics,options.packageName);
   const declaredVersion = declaredDependency(root, options.packageName);
-  const mismatch = runtimeMismatch([distributedVersion, localVersion, options.packageVersion], declaredVersion, localVersion);
-  const state = distributedVersion ? "aligned" : "unverified";
-  return { status: mismatch ? "mismatch" : diagnostics.length ? "invalid" : state, distributedVersion, localVersion, runningVersion: options.packageVersion || null, declaredVersion, diagnostics,
-    warnings: mismatch ? [`${options.packageName} 规范/本地执行器/当前执行器版本不一致：${distributedVersion} / ${localVersion} / ${options.packageVersion}；声明依赖=${declaredVersion}；同步本包依赖、锁文件与受管入口后复验`] : diagnostics, hostInvocation: "unverified" };
+  const versions = { distributedVersion, localVersion, runningVersion: options.packageVersion || null, declaredVersion, diagnostics };
+  const issue = runtimeIssue(versions);
+  return { status: issue?.status || (distributedVersion ? "aligned" : "unverified"), ...versions,
+    ...(issue ? { issue } : {}), warnings: issue?.status === "mismatch" ? [`${options.packageName} ${issue.reason}`, ...diagnostics] : diagnostics, hostInvocation: "unverified" };
 }
 
 /** A notice describes the receipt; it does not claim the host displayed it or read rules. */
@@ -988,16 +1377,17 @@ function prepareRuntimeNotice(record, item, options) {
   record.runtime = inspectRuntime(options.projectRoot, options);
   runtimeReadiness(item, record.runtime);
 }
+const RUNTIME_INPUT = "本包一致的安装资产与执行器版本";
 function runtimeReadiness(item,runtime) {
   if(item.scope?.status !== 'applicable' || !['mismatch','invalid'].includes(runtime.status))return;
   const code = `runtime-${runtime.status}`;
   item.routingStatus ||= item.status;
   item.status = 'gap';item.ready = false;
-  const reason = '本包安装资产、本地依赖与当前执行器版本未对齐，暂不执行';
+  const { reason, suggestion } = runtime.issue;
   item.reason = reason;item.reasons = strings([...(item.reasons || []),reason]);
-  item.missingInputs = strings([...(item.missingInputs || []),'本包一致的安装资产与执行器版本']);
+  item.missingInputs = strings([...(item.missingInputs || []), RUNTIME_INPUT]);
   item.gaps ||= [];
-  if(!item.gaps.some(gap => gap.code === code))item.gaps.push({code,reason,suggestion:'在目标项目核对本包依赖和安装清单，正常 update 后重新判定；不需安装兄弟包'});
+  if(!item.gaps.some(gap => gap.code === code))item.gaps.push({code, reason, suggestion});
 }
 function attachNotice(record, options = {}) {
   const item = prepareNoticeDecision(record,options);
@@ -1011,11 +1401,19 @@ function attachNotice(record, options = {}) {
     action: item.action, ruleRefs: item.ruleRefs,
     runtime:record.runtime || null,warnings:record.runtime?.warnings || [],
   };
+  record.notice.stepId = record.stepId;
   record.notice.validationIssues = receiptValidationIssues(record, record.notice);
+  addPendingVerification(record, options);
   record.notice.usageChain = usageChain(record, item, record.notice);
   record.notice.nextActions = noticeNextActions(record, item, record.notice);
   record.notice.summary = noticeSummary(record, record.notice);
   return record;
+}
+
+function addPendingVerification(record, options) {
+  if (Array.isArray(record.pendingChecks) && typeof options.pendingVerificationForDisplay === "function") {
+    record.notice.pendingVerification = strings(options.pendingVerificationForDisplay(finishedReceiptTools(record)));
+  }
 }
 
 function noticeSkillDetails(item) {
@@ -1028,14 +1426,30 @@ function noticeCandidates(item) {
     .map(candidate => ({ id: candidate.id, name: safeText(candidate.name || candidate.id, 120), description: safeText(candidate.description || "", 240) }));
 }
 
+function scopeIssue(gap) {
+  const reason = { "snapshot-budget":"超出可留存的证据上限，请按子目录拆分检查", "task-target-not-checked":"该目标尚未检查",
+    "task-rules-not-checked":"该目标缺少规则 " + summaryList(gap.missingRules, 4), missing:"文件或目录不存在", symlink:"符号链接未纳入验证" };
+  return { code:"scope-gap", message:safeText((gap.path || "目标") + "：" + (reason[gap.reason] || gap.reason || "检查范围未覆盖"),240) };
+}
+
+function checkNotice(check, tool) {
+  const code = check.status === "passed" ? "warning" : check.status;
+  return { code, tool: safeText(tool, 128), check: safeText(check.id, 160),
+    message: safeText(check.reason || check.message || "检查尚未完成", 240), ...checkFindings(check) };
+}
+
 function receiptValidationIssues(record, notice) {
   const tools = finishedReceiptTools(record);
   const issues = tools.flatMap(tool => (tool.checks || []).filter(check => ["failed", "skipped", "unverified", "not-executed"].includes(check.status))
-    .map(check => ({ code: check.status, tool: safeText(tool.tool, 128), check: safeText(check.id, 160), message: safeText(check.reason || check.message || "检查尚未完成", 240) })));
-  issues.push(...(record.scopeGaps || []).map(gap => ({ code: "scope-gap", message: safeText(`${gap.path || "目标"}：${gap.reason || "检查范围未覆盖"}`, 240) })));
+    .map(check => checkNotice(check, tool.tool)));
+  issues.push(...(record.scopeGaps || []).slice(0, 50).map(scopeIssue));
   issues.push(...strings(record.pendingChecks).map(id => ({ code: "pending-check", check: id, message: `尚未执行 ${safeText(id, 160)}` })));
   if (record.stale) issues.push({ code: "stale", message: "输入、规则或执行器已变化，旧检查结果需要复验" });
   if (notice.validationStatus === "partial" && !issues.length) issues.push({ code: "partial-evidence", message: "工具仅完成部分验证，完整覆盖与语义审查仍待确认" });
+  for (const tool of tools) {
+    const warnings = (tool.checks || []).filter(check => check.severity === "warning" && check.status === "passed");
+    issues.push(...warnings.map(check => checkNotice(check, tool.tool)));
+  }
   return issues.slice(0, 50);
 }
 
@@ -1097,8 +1511,9 @@ function verifiedLocalBin(notice, bin) {
 
 function noticeNextActions(record, item, notice) {
   const actions = [];
-  if (["mismatch", "invalid"].includes(notice.runtime?.status)) actions.push({ code: "align-runtime", message: "先在目标项目对齐本包依赖、锁文件和受管入口，再重新判定。" });
-  actions.push(...routingNextActions(record, item, notice));
+  const alignment = runtimeAction(notice.runtime);
+  if (alignment && notice.decision !== "not-applicable") actions.push(alignment);
+  if (!alignment || notice.decision !== "gap") actions.push(...routingNextActions(record, item, notice));
   if (notice.executionStatus === "running") actions.push({ code: "await-execution", message: "已有工具开始记录，尚未收到完成回执；等待执行结束后查询同一 runId。", ...localCommand(notice, "status", notice.runId ? ["--run-id", notice.runId] : []) });
   if (notice.action?.checksAllowed !== false || !record.decision) actions.push(...validationNextActions(record, notice));
   return actions;
@@ -1124,11 +1539,19 @@ function plannedToolAction(notice) {
 
 function validationNextActions(record, notice) {
   const actions = [];
-  if (record.stale) actions.push({ code: "rerun-stale-checks", message: "输入、规则或执行器已变化；重新执行相关检查，旧回执不能证明当前结果。" });
+  if (record.planStale) actions.push(refreshPlanAction(record));
+  else if (record.stale) actions.push({ code: "rerun-stale-checks", message: "输入、规则或执行器已变化；重新执行相关检查，旧回执不能证明当前结果。" });
   else if (notice.validationStatus === "failed") actions.push({ code: "resolve-failed-checks", message: "查看 tools 中的失败检查，修复后使用同一 runId 复验。" });
   else if (receiptTools(record).length && strings(record.pendingChecks).length) actions.push({ code: "complete-pending-checks", message: `尚未执行：${record.pendingChecks.join("、")}。` });
   else if (notice.validationStatus === "partial") actions.push({ code: "complete-partial-validation", message: "核对 validationIssues 中未完成或跳过的检查，补齐适用验证后使用同一 runId 复验。" });
   return actions;
+}
+
+function refreshPlanAction(record) {
+  const positions = record.taskSteps.flatMap((step, index) => step.planStale ? [String(index + 1)] : []);
+  const steps = positions.length ? "第 " + summaryList(positions, 5) + " 步" : "本次";
+  return { code: "refresh-task-plan",
+    message: steps + "的任务依据已变化。核对项目和目标，用原任务描述、原目标和同一 runId 重新调用 task，再执行检查并查询 status。单独重扫不能更新旧计划。" };
 }
 
 function noticeSkillNames(notice) {
@@ -1141,13 +1564,27 @@ function noticeRouteSummary(notice) {
   return { baseline: "仅适用基础约束", "not-applicable": "本包不适用", "needs-context": "目标上下文不足", ambiguous: "候选需要确认", gap: "存在能力或安装缺口" }[notice.decision] || "尚无技能路由记录";
 }
 
+function stepProgress(record) {
+  const open = record.taskSteps?.filter(step => !["passed","not-applicable"].includes(step.validationStatus)) || [];
+  const progress = record.taskSteps?.length > 1 ? "；共 " + record.taskSteps.length + " 步，未完成 " + open.length + " 步"
+    + (open.length ? "（" + summaryList(open.map(step => step.task + " · " + step.targets.join("、")), 2) + "）" : "") : "";
+  return progress;
+}
+
+function warningNote(record) {
+  const count = finishedReceiptTools(record).flatMap(tool => tool.checks || [])
+    .filter(check => check.severity === "warning").reduce((n, check) => n + (check.findingCount ?? 1), 0);
+  return count ? "；仍有 " + count + " 项警告" : "";
+}
+
 function noticeSummary(record, notice) {
   const identity = `${notice.packageName?.replace("@agile-team/wl-skills-", "") || "未知包"}@${notice.packageVersion || "未知"}`;
   const route = noticeRouteSummary(notice);
+  const progress = stepProgress(record);
   const decision = { matched: "已匹配", baseline: "基础约束", "not-applicable": "不适用", "needs-context": "缺少上下文", ambiguous: "需确认", gap: "有缺口" }[notice.decision] || "未判定";
   const tools = receiptToolLabels(record);
   const execution = tools.length ? `实际工具：${summaryList(tools, 3)}` : notice.executionStatus === "running" ? "工具执行中，尚无完成回执" : Array.isArray(record.records) && !record.records.length ? "没有任务记录" : "执行工具尚未运行";
-  return `[WL ${decision}] ${route}；${execution}；执行=${notice.executionStatus}；验证=${notice.validationStatus}（${validationSummary(notice.validationStatus)}）\n${summaryScope(record, notice)}；包=${identity}`;
+  return `[WL ${decision}] ${route}；${execution}；执行=${notice.executionStatus}；验证=${notice.validationStatus}（${validationSummary(notice.validationStatus)}）${warningNote(record)}\n${summaryScope(record, notice)}；包=${identity}${progress}`;
 }
 
 function summaryValue(value, maximum = 160) {
@@ -1165,16 +1602,30 @@ function validationSummary(status) {
   return { unverified: "尚未验证", passed: "检查通过", failed: "检查失败", partial: "部分完成", stale: "证据已过期", "not-applicable": "无需验证" }[status] || "状态待确认";
 }
 
+function pendingTextForNotice(pending, notice) {
+  if (pending.length || Array.isArray(notice.pendingVerification) || !["failed","partial","stale"].includes(notice.validationStatus)) return summaryList(pending, 3);
+  const issues = notice.validationIssues.filter(issue => issue.check).map(issue => issue.check);
+  return summaryList(issues, 3, "请复核未完成原因");
+}
+
 function summaryScope(record, notice) {
   const hasStatusChecks = Array.isArray(record.pendingChecks);
   const pending = hasStatusChecks ? record.pendingChecks : notice.requiredChecks;
-  const checkLabel = hasStatusChecks || notice.action.checksAllowed ? "待检查" : "参考检查";
+  const separateVerification = Array.isArray(notice.pendingVerification);
+  const checkLabel = separateVerification ? "待执行检查" : hasStatusChecks || notice.action.checksAllowed ? "待检查" : "参考检查";
   return `项目=${summaryValue(notice.projectRoot || "未确认", 400)}；目标=${summaryList(notice.targets, 3, "未指定")}；runId=${notice.runId || "未建立"}`
     + routeInvocationText(record)
     + (notice.skills.length ? "；宿主加载技能=未验证" : "")
-    + `；规则=${summaryList(notice.rules.map((rule) => rule.id), 6, "未确认")}；${checkLabel}=${summaryList(pending, 3)}`
+    + `；规则=${summaryList(notice.rules.map((rule) => rule.id), 6, "未确认")}；${checkLabel}=${pendingTextForNotice(pending, notice)}`
+    + (separateVerification ? `；待核验=${summaryList(notice.pendingVerification, 3)}` : "")
     + passedChecksText(record)
-    + (notice.validationIssues?.length ? `；未完成原因=${summaryList(notice.validationIssues.map(issue => `${issue.check ? `${issue.check}：` : ""}${issue.message}`), 2)}` : "");
+    + validationIssuesText(notice.validationIssues);
+}
+
+function validationIssuesText(issues) {
+  if (!issues?.length) return "";
+  const reasons = issues.map(issue => `${issue.check ? `${issue.check}：` : ""}${issue.message}`);
+  return `；未完成原因=${summaryList(reasons, 2)}`;
 }
 
 function routeInvocationText(record) {
@@ -1215,33 +1666,79 @@ function noticeRuleText(notice) {
   const remaining = notice.rules.length > 8 ? `等 ${notice.rules.length} 条，完整清单见 JSON 回执` : "";
   return `${rules}${remaining || (rules ? "" : "尚无确认规则")}`;
 }
-function noticePlanText(notice) {
-  return `${notice.requiredChecks.length ? `\n${notice.action.checksAllowed ? "待执行检查" : "参考检查"}：${notice.requiredChecks.join("、")}` : ""}` + `${notice.runId ? `\nrunId=${notice.runId}` : "\n只读判定，尚无任务记录"}；执行=${notice.executionStatus}；验证=${notice.validationStatus}`;
+function resourcePaths(action, root) {
+  if (action.code !== "read-selected-files" || !action.files?.length) return "";
+  const paths = action.files.slice(0, 8).map(file => {
+    const display = root && path.isAbsolute(file) && insidePath(root, file) ? path.relative(root, file) : file;
+    return "  " + safeText(display, 512).replace(/[\r\n]/gu, " ");
+  });
+  if (action.files.length > paths.length) paths.push("  其余 " + (action.files.length - paths.length) + " 项见 --json 的 requiredFiles");
+  return "\n" + paths.join("\n");
+}
+
+function displayedRuntimeIssue(notice) {
+  return notice.nextActions?.some(action => action.code === "align-runtime") ? notice.runtime?.issue : null;
 }
 function noticeGapText(notice) {
-  return `${notice.missingInputs.length ? `\n缺少：${notice.missingInputs.join("、")}` : ""}` + `${notice.gaps.length ? `\n缺口：${notice.gaps.map((gap) => `${gap.reason}；建议：${gap.suggestion}`).join("\n")}` : ""}`;
+  const issue = displayedRuntimeIssue(notice);
+  const inputs = notice.missingInputs.filter(input => !issue || input !== RUNTIME_INPUT);
+  const gaps = notice.gaps.filter(gap => !issue || gap.reason !== issue.reason);
+  return `${inputs.length ? `\n缺少：${inputs.join("、")}` : ""}` + `${gaps.length ? `\n缺口：${gaps.map((gap) => `${gap.reason}；建议：${gap.suggestion}`).join("\n")}` : ""}`;
 }
-function formatDecision(record) {
-  const notice = record.notice || attachNotice({ ...record }).notice;
+function decisionTitle(notice) {
   const label = { baseline: "基础约束", ambiguous: "候选需确认", gap: "规则缺口", "not-applicable": "不适用", "needs-context": "缺少上下文" }[notice.decision] || "待判定";
   const identity = notice.packageName ? `${notice.packageName.replace("@agile-team/wl-skills-", "")}@${notice.packageVersion || "未知"}；` : "";
-  return `${notice.summary || `[WL ${notice.decision}] ${identity}${notice.skills.join("、") || label}`}；${notice.reason}` + `\n动作=${notice.action.mode}；允许自动检查=${notice.action.checksAllowed}；业务写入遵循原授权契约` + `\n适用规则：${noticeRuleText(notice)}；范围：${notice.targets.slice(0, 3).join("、") || "未指定目标，检查范围待确认"}` + noticePlanText(notice) + noticeGapText(notice) + runtimeText(notice.runtime) + `\n使用链：任务路由 → 规则读取（宿主读取未验证）→ 实际工具 → 检查结果` + nextActionText(notice);
+  const title = notice.summary || `[WL ${notice.decision}] ${identity}${notice.skills.join("、") || label}`;
+  return title + decisionReason(notice, title);
+}
+function decisionReason(notice, title) {
+  if (!notice.reason || title.includes(notice.reason)) return "";
+  if (notice.reason === displayedRuntimeIssue(notice)?.reason || notice.nextActions?.some(item => item.message === notice.reason)) return "";
+  return "\n" + notice.reason;
+}
+
+function formatDecision(record) {
+  const notice = record.notice || attachNotice({ ...record }).notice;
+  const checks = notice.requiredChecks.length && !notice.action.checksAllowed ? "\n参考检查：" + notice.requiredChecks.join("、") : "";
+  const runtime = notice.runtime?.status === "aligned" && notice.runtime.warnings?.length === 0 ? "" : runtimeText(notice);
+  const chain = notice.action.checksAllowed ? "使用链：任务路由 → 规则读取（宿主读取未验证）→ 实际工具 → 检查结果"
+    : "使用链：任务路由 → 按需查阅规则。本次不自动执行检查。";
+  return decisionTitle(notice) + `\n动作=${notice.action.mode}；允许自动检查=${notice.action.checksAllowed}；业务写入须另行确认`
+    + `\n适用规则：${noticeRuleText(notice)}` + checks + noticeGapText(notice) + runtime + "\n" + chain + nextActionText(notice);
 }
 
 function nextActionText(notice) {
-  return (notice.nextActions || []).map((action) => `\n下一步：${action.message}${action.commandHint ? `\n执行入口：${action.commandHint}` : ""}${action.argv ? `\n  ${action.argv.map((value) => /^[a-zA-Z0-9_./:@=-]+$/.test(value) ? value : `'${String(value).replace(/'/g, "'\\''")}'`).join(" ")}` : ""}`).join("");
+  return (notice.nextActions || []).map((action) => `\n下一步：${action.message}${resourcePaths(action, notice.projectRoot)}${action.commandHint ? `\n执行入口：${action.commandHint}` : ""}${action.argv ? `\n  ${action.argv.map((value) => /^[a-zA-Z0-9_./:@=-]+$/.test(value) ? value : `'${String(value).replace(/'/g, "'\\''")}'`).join(" ")}` : ""}`).join("");
 }
 
-function runtimeText(runtime) {
+function runtimeText(notice) {
+  const { runtime } = notice;
   if(!runtime)return '';
+  if (displayedRuntimeIssue(notice)) return `\n版本对齐=${runtime.status}`;
   return `\n版本对齐=${runtime.status}；安装资产=${runtime.distributedVersion || '未分发'}；本地依赖=${runtime.localVersion || '未安装'}；当前执行器=${runtime.runningVersion || '未知'}${runtime.warnings.length ? '；' + runtime.warnings.join('；') : ''}`;
 }
 
+function statusEvidenceText(status) {
+  const historical = status.historicalRecordsCount ? `\n另有 ${status.historicalRecordsCount} 条历史记录，当前检查状态以本次计划和生效预设为准。` : "";
+  return historical + "\n证据边界：路由命中、入口文件存在和工具检查，均不能证明宿主已加载或模型已读取 Skill。";
+}
+
+function outstandingCount(status, notice) {
+  const outstanding = strings([...(status.pendingChecks || []), ...(notice.validationIssues || []).map(issue => issue.check)]);
+  return outstanding.length || (["failed", "partial", "stale"].includes(status.validationStatus) ? "需复核" : 0);
+}
+
 function formatStatus(status) {
+  return status.historyOnly ? status.notice.summary : formatCurrentStatus(status);
+}
+
+function formatCurrentStatus(status) {
   const identity = `${status.packageName?.replace("@agile-team/wl-skills-", "") || "未知包"}@${status.packageVersion || "未知"}`;
   const checked = [...new Set(status.tools.flatMap((tool) => (tool.checkedFiles || []).map((file) => file.path)))];
   const notice = status.notice || attachNotice({ ...status }).notice;
-  return `${notice.summary || noticeSummary(status, notice)}\n[WL 执行=${status.executionStatus} 验证=${status.validationStatus}] ${identity}；runId=${status.runId || "尚无记录"}；工具=${status.tools.length}；实际检查文件=${checked.length}；待验证=${status.pendingChecks.length}；范围缺口=${(status.scopeGaps || []).length}；规则缺口=${(status.gaps || []).length}；证据过期=${Boolean(status.stale)}；宿主发现=${status.stages.hostDiscovered}` + `\n证据边界：路由命中、入口文件存在和工具检查，均不能证明宿主已加载或模型已读取 Skill。` + nextActionText(notice);
+  const pendingText = Array.isArray(notice.pendingVerification) ?
+    `待执行=${status.pendingChecks.length}；待核验=${notice.pendingVerification.length}` : `待验证=${outstandingCount(status, notice)}`;
+  return `${notice.summary || noticeSummary(status, notice)}\n[WL 执行=${status.executionStatus} 验证=${status.validationStatus}] ${identity}；runId=${status.runId || "尚无记录"}；工具=${status.tools.length}；实际检查文件=${checked.length}；${pendingText}；范围缺口=${(status.scopeGaps || []).length}；规则缺口=${(status.gaps || []).length}；证据过期=${Boolean(status.stale)}；宿主发现=${status.stages.hostDiscovered}` + statusEvidenceText(status) + nextActionText(notice);
 }
 
 function aggregateStatus(statuses) {
@@ -1250,4 +1747,4 @@ function aggregateStatus(statuses) {
   return { recordVersion: RECORD_VERSION, runId: runIds.length === 1 ? runIds[0] : null, correlated: runIds.length === 1, packages: valid, mixedRuns: runIds.length > 1, hasFailure: valid.some((status) => status.validationStatus === "failed"), gaps: valid.flatMap((status) => status.gaps || []) };
 }
 
-module.exports = { RECORD_VERSION, STORAGE, MCP_RECEIPT_GUIDANCE, evaluateTask, startTask, beginExecution, finishExecution, finishInterruptedExecutions, withExecution, withMcpInvocation, captureSnapshot, captureReadEvidence, readStatus, listGaps, doctorHost, inspectRuntime, attachNotice, formatDecision, formatStatus, formatExecutionReceipt, formatHostDiagnostic, aggregateStatus };
+module.exports = { RECORD_VERSION, STORAGE, MCP_RECEIPT_GUIDANCE, latestTask, evaluateTask, startTask, beginExecution, finishExecution, finishInterruptedExecutions, withExecution, withMcpInvocation, captureSnapshot, captureReadEvidence, readStatus, readEvent, listGaps, doctorHost, inspectRuntime, installedMcpManifest, attachNotice, formatDecision, formatStatus, formatExecutionReceipt, formatHostDiagnostic, aggregateStatus };

@@ -45,6 +45,7 @@
 | menu-sync | 07 |
 | dict-sync | 07 |
 | permission-sync | 06 / 07 |
+| approval-flow | 06 / 07 |
 | standard-env-config | 01 / 07 |
 | status-column-audit | 02 / 12 / 13 |
 

@@ -40,7 +40,7 @@ function toText(summary, extra = "") {
 function handleTemplateExtract(args = {}) {
   const root = projectRoot();
   if (args.artifact === "mirror") return handleMirrorExtract(root, args);
-  const blueprint = buildPageBlueprint(root, args.path || "src/views", {
+  const blueprint = buildPageBlueprint(root, args.path || require("../../lib/project/kit-options.cjs").defaultPageRoot(root), {
     domain: args.domain,
     scene: args.scene,
   });

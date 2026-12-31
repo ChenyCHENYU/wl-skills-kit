@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import apiContract from "../lib/api-contract.js";
 
-const { DEFAULT_PROFILE, buildStandaloneContract, loadDeliveryProfile, validateApiContract } = apiContract;
+const { DEFAULT_PROFILE, buildStandaloneContract, loadDeliveryProfile, validateApiContract, queryRouteIssue } = apiContract;
 
 function customProfile() {
   const profile = structuredClone(DEFAULT_PROFILE);
@@ -54,5 +54,22 @@ describe("项目级 Delivery Profile", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("生成和校验使用项目明确的网关前缀和完整操作路径", () => {
+    const profile = customProfile();
+    profile.transport.basePathPattern = "/gateway/{service}/{resource}";
+    profile.transport.operations.page.path = "report/queryPage";
+    const value = buildStandaloneContract({ contractId: "actual-report", service: "pl", resource: "actual/reports",
+      module: "pl", permissionPrefix: "pl_report", profile });
+    value.completion.contractStatus = "confirmed";
+    expect(value.transport.externalBasePath).toBe("/gateway/pl/actual/reports");
+    expect(value.operations.page.externalPath).toBe("/gateway/pl/actual/reports/report/queryPage");
+    expect(validateApiContract(value, { profile, strict: true }).ok).toBe(true);
+    expect(queryRouteIssue(value, "actual/reports", profile)).toBeNull();
+
+    value.operations.page.externalPath = "/gateway/pl/actual/reports/archive/report/queryPage";
+    value.frontend.apiConfig.list = value.operations.page.externalPath;
+    expect(queryRouteIssue(value, "actual/reports", profile)).toContain("分页查询路径");
   });
 });

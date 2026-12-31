@@ -5,7 +5,11 @@ description: "依据已确认的页面规格与接口契约生成 Vue 3 管理�
 
 # Skill: 页面代码生成（page-codegen）
 
+在已接入 Git Standards 页面规则的可信 PC 项目中，页面、组件和公共脚本均按真实目标路径检查。逐个执行 `npx --no-install wl-page-check <相对路径>`，从标准输入传入草稿。通过后复核标准错误中的警告，采用标准输出正文。禁止直接重定向覆盖原文件。遇到错误先修复再复验，保存后照常运行项目校验。其他项目沿用自己的工具链。
+
 基于《页面清单》+ 原型信息，生成符合项目规范的完整 Vue 3 页面代码。
+
+先核对用户要求的交付物。可预览原型由设计阶段产出；当前 Skill 生成开发源码。截图、原型和详设中的推断字段、接口、写操作与权限作为待确认输入。只有已有实现、已确认契约或用户明确给出的证据可用于提交正式代码。
 
 ---
 
@@ -22,18 +26,11 @@ description: "依据已确认的页面规格与接口契约生成 Vue 3 管理�
 - [ ] 读取 .wl-skills/docs/{涉及的jh-*文档}              → 当前页涉及组件的使用规范
 - [ ] 读取 references/component-materialization.md（使用标准业务组件时）→ 按需落盘与契约防护
 - [ ] 读取 references/form-validation-library.md（页面含表单时）→ Element/RuleSpec API 选择
-- [ ] 工具链检测：.prettierrc.js ✓  eslint.config.ts ✓  .husky/ ✓  [全部就绪]
+- [ ] 按 standards/01-toolchain.md 核对实际 ESLint、Prettier 和项目要求的提交钩子。页面和公共脚本分别按原路径检查。
 - [ ] 表单校验库：@robot-admin/form-validate {版本/不适用}
 - [ ] cid 已生成：{value}（{首字母缩写说明}）
 
-**工具链失败时（红叉 + 暂停）**：
-
-```
-❌ 工具链检测失败：未找到 .prettierrc.js / eslint.config.ts / .husky/
-   → 请执行：npx @robot-admin/git-standards init
-   → 或联系 CHENY（工号 409322）解决
-   → ⛔ 代码生成已暂停，修复后重新触发
-```
+工具链检查失败时，指出目标路径、误配或缺少的依赖，并说明重新检查的步骤。禁止覆盖既有配置或越过必检项。
 
 **生成完成摘要（生成结束后输出）**：
 
@@ -47,17 +44,17 @@ description: "依据已确认的页面规格与接口契约生成 Vue 3 管理�
 ✅ src/views/.../{页面}/page-spec.json  → 从真实实现提取的领域镜像（按需留存）
 ✅ src/views/{域}/{模块}/dicts.ts       → 模块字典发布真值（页面有字典时）
 ✅ src/components/{local|global}/{组件}/ → 本页需要且原项目缺失时按需落盘
-✅ reports/SYS_MENU_INFO.md  → 已追加菜单条目
+✅ reports/SYS_MENU_INFO.md  → 本次包含菜单清单维护时列出
 ────────────────────────────────────────────────
 🔍 强制自检（不可跳过）：
-   wl-skills validate src/views/{生成的页面目录}
-   → 同时执行 K1~K20（AST 语义）+ S1~S6（page-spec/机器契约比对）+ C1~C4（组件契约）
+   wl-skills validate src/views/{生成的页面目录} --run-id <同一 runId>
+   → 与预设、页面形态和实际证据一致的检查
    → 结果：{0 error / N warn} 或列出 error 待修复
 ────────────────────────────────────────────────
 📌 后续步骤：
-   1. 在 router/pages.ts 注册路由
-   2. 若本页 hiddenMenu=true → 在 src/util/navigate-hidden.ts 的 HIDDEN_ROUTE_MAP 追加一行
-   3. 提交：git cz（禁止直接 git commit，pre-commit 会自动检测规范）
+   1. 按本次授权范围处理路由注册、隐藏路由或菜单
+   2. 输出实际验证结果及仍需浏览器或联调确认的事项
+   3. 有提交要求时遵循项目 Git 约定
 ────────────────────────────────────────────────
 ```
 
@@ -65,7 +62,7 @@ description: "依据已确认的页面规格与接口契约生成 Vue 3 管理�
 
 > **v2.10.0+ 硬约束**：生成页面代码后，AI **必须**立即执行规范自检，不可跳过。
 
-1. **调用 MCP 工具** `wls_validate_page`，path 参数为**本次生成的页面目录**（精确到具体页面，不传 src/views 全局）
+1. 对本次生成的页面目录运行本地 `wl-skills validate <页面目录> --run-id <id>`，或调用当前项目已连接的 `wls_validate_page` 并传入 `path`、`runId`。
 2. 如有 **error**：
    - 仅修复**本次生成的文件**中的 error（index.vue / data.ts / index.scss / api.md）
    - 如 error 来自同目录下的**旧文件**（非本次生成），不要修改，在摘要中标注"已跳过 N 个旧文件 error"
@@ -138,7 +135,7 @@ src/views/[域]/[模块]/dicts.ts
 附加输出：
 
 - `pages.ts` 注册片段
-- **`reports/SYS_MENU_INFO.md`** — 集中式菜单配置，**追加写入**（见下方 §SYS_MENU_INFO 生成规则）
+- **`reports/SYS_MENU_INFO.md`** — 本次已授权维护菜单时按项目规则追加说明。仅调整菜单顺序时，保留项目现有 `pages` 路由结构。
 - `mock/[业务域]/[模块].ts`（仅当 `.wl-skills-validate.json.mockPolicy` 为 `required`，或 `optional` 且需求明确需要 mock 时生成；`disabled` 时禁止生成。详见 `.wl-skills/docs/mock-architecture.md`）
 
 ## wl-skills-ui 生成闭环契约

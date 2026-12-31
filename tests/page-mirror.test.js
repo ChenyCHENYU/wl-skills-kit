@@ -19,7 +19,7 @@ describe("实现驱动的领域镜像", () => {
     page = path.join(root, pageDir);
     fs.mkdirSync(page, { recursive: true });
     fs.mkdirSync(path.join(root, "src/composables"), { recursive: true });
-    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { vue: "3.5.40" } }));
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ dependencies: { vue: "3.5.40" }, wlSkills: { kit: { profile: "wl-jh" } } }));
     fs.writeFileSync(path.join(root, "src/composables/logic.ts"), 'export const calculate = (value: number) => value * 2;');
     fs.writeFileSync(path.join(page, "data.ts"), `import { ref } from "vue";
 import { calculate } from "@/composables/logic";

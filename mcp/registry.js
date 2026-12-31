@@ -18,43 +18,41 @@
  *   - HANDLERS     工具名 → 描述符的映射，供 dispatchTool 查表
  */
 
-const {
-  handleDomainQuery,
-  handleMenuQuery,
-  handleMenuUpsert,
-  handleMenuDelete,
-  handleMenuSyncFromReport,
-} = require("./tools/menuSync");
-const { handleDictBootstrap, handleDictQuery, handleDictUpsert } = require("./tools/dictSync");
-const {
-  handleRoleQuery,
-  handleRoleUpsert,
-  handleRoleAssignMenus,
-  handleAssignableMenusQuery,
-  handleActionQuery,
-  handleActionUpsert,
-} = require("./tools/permissionSync");
-const {
-  handleCodeScan,
-  handleValidatePage,
-  handleDoctorUi,
-  handleRouteCheck,
-  handleGitLogExtract,
-  handleAuditReportPush,
-} = require("./tools/projectTools");
-const {
-  handleStandardEnvApply,
-  handleStandardEnvScan,
-  handleStandardEnvVerify,
-} = require("./tools/standardEnvTools");
-const {
-  handleProjectSnapshot,
-  handleTemplateExtract,
-  handleTemplateValidate,
-  handleTemplateSearch,
-  handleTemplateDiff,
-  handleTemplateAudit,
-} = require("./tools/templateTools");
+// Keep descriptors cheap and let admission run before loading an implementation.
+function lazyHandler(modulePath, handler) {
+  return (...args) => require(modulePath)[handler](...args);
+}
+
+const handleDomainQuery = lazyHandler("./tools/menuSync", "handleDomainQuery");
+const handleMenuQuery = lazyHandler("./tools/menuSync", "handleMenuQuery");
+const handleMenuUpsert = lazyHandler("./tools/menuSync", "handleMenuUpsert");
+const handleMenuDelete = lazyHandler("./tools/menuSync", "handleMenuDelete");
+const handleMenuSyncFromReport = lazyHandler("./tools/menuSync", "handleMenuSyncFromReport");
+const handleDictBootstrap = lazyHandler("./tools/dictSync", "handleDictBootstrap");
+const handleDictQuery = lazyHandler("./tools/dictSync", "handleDictQuery");
+const handleDictUpsert = lazyHandler("./tools/dictSync", "handleDictUpsert");
+const handleRoleQuery = lazyHandler("./tools/permissionSync", "handleRoleQuery");
+const handleRoleUpsert = lazyHandler("./tools/permissionSync", "handleRoleUpsert");
+const handleRoleAssignMenus = lazyHandler("./tools/permissionSync", "handleRoleAssignMenus");
+const handleAssignableMenusQuery = lazyHandler("./tools/permissionSync", "handleAssignableMenusQuery");
+const handleActionQuery = lazyHandler("./tools/permissionSync", "handleActionQuery");
+const handleActionUpsert = lazyHandler("./tools/permissionSync", "handleActionUpsert");
+const handleCodeScan = lazyHandler("./tools/projectTools", "handleCodeScan");
+const handleValidatePage = lazyHandler("./tools/projectTools", "handleValidatePage");
+const handleDoctorUi = lazyHandler("./tools/projectTools", "handleDoctorUi");
+const handleRouteCheck = lazyHandler("./tools/projectTools", "handleRouteCheck");
+const handleGitLogExtract = lazyHandler("./tools/projectTools", "handleGitLogExtract");
+const handleAuditReportPush = lazyHandler("./tools/projectTools", "handleAuditReportPush");
+const handleStandardEnvApply = lazyHandler("./tools/standardEnvTools", "handleStandardEnvApply");
+const handleStandardEnvScan = lazyHandler("./tools/standardEnvTools", "handleStandardEnvScan");
+const handleStandardEnvVerify = lazyHandler("./tools/standardEnvTools", "handleStandardEnvVerify");
+const handleProjectSnapshot = lazyHandler("./tools/templateTools", "handleProjectSnapshot");
+const handleTemplateExtract = lazyHandler("./tools/templateTools", "handleTemplateExtract");
+const handleTemplateValidate = lazyHandler("./tools/templateTools", "handleTemplateValidate");
+const handleTemplateSearch = lazyHandler("./tools/templateTools", "handleTemplateSearch");
+const handleTemplateDiff = lazyHandler("./tools/templateTools", "handleTemplateDiff");
+const handleTemplateAudit = lazyHandler("./tools/templateTools", "handleTemplateAudit");
+const { flowToolDescriptors } = require("./tools/flow-template");
 
 const STRUCTURED_RESULT_SCHEMA = {
   type: "object",
@@ -101,6 +99,7 @@ const BLUEPRINT_RESULT_SCHEMA = {
 
 const DESCRIPTORS = [
   ...require("../lib/task-integration").taskToolDescriptors(),
+  ...flowToolDescriptors(),
   // ── menu ───────────────────────────────────────────────────────────
   {
     name: "wls_domain_query",
@@ -282,7 +281,7 @@ const DESCRIPTORS = [
       properties: {
         searchRoot: {
           type: "string",
-          description: "扫描根目录，默认 src/views，必须位于当前项目内",
+          description: "扫描根目录，默认取项目页面目录（未配置时 src/views），必须位于当前项目内",
         },
         confirmWrite: {
           type: "boolean",
@@ -333,7 +332,7 @@ const DESCRIPTORS = [
         },
         searchRoot: {
           type: "string",
-          description: "scope=project 的扫描根目录，默认 src/views",
+          description: "scope=project 的扫描根目录，默认取项目页面目录（未配置时 src/views）",
         },
         dictCodes: {
           type: "array",
@@ -522,13 +521,13 @@ const DESCRIPTORS = [
     name: "wls_code_scan",
     description:
       "扫描项目页面目录，返回 index.vue/data.ts/index.scss/api.md 完整性与 API_CONFIG 概览。" +
-      "默认扫描 src/views，可传 path 指定目录。适用于 convention-audit / Agent Pipeline 前置感知项目结构。",
+      "默认扫描项目页面目录（未配置时 src/views），可传 path 指定目录。适用于 convention-audit / Agent Pipeline 前置感知项目结构。",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
-          description: "相对项目根目录的扫描路径，默认 src/views",
+          description: "相对项目根目录的扫描路径，默认取项目页面目录（未配置时 src/views）",
         },
       },
       required: [],
@@ -544,7 +543,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "页面扫描路径，默认 src/views" },
+        path: { type: "string", description: "页面扫描路径，默认取项目页面目录（未配置时 src/views）" },
         routeFile: {
           type: "string",
           description: "路由文件路径，默认自动探测",
@@ -634,13 +633,13 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "页面或目录路径，默认 src/views" },
+        path: { type: "string", description: "页面或目录路径，默认取项目页面目录（未配置时 src/views）" },
         typecheck: {
           type: "boolean",
           description:
             "是否额外执行 vue-tsc/tsc --noEmit 类型检查（K14，体积较大，CI 场景开启）",
         },
-        pageVerifier: { type: "string", description: "显式选用的项目内JS逐页测试适配脚本；以Node无shell运行，30秒上限。stdin包含pages与源码指纹，stdout需为pages[{path,status,assertions}]。不传则功能验收保持未验证。" },
+        pageVerifier: { type: "string", description: "显式选用的项目内 JS 逐页测试脚本，以 Node 无 Shell 运行，30 秒上限。stdin 包含 pages 与源码指纹，stdout 返回 pages[{path,status,assertions}]。范围清单的 verifierInputs 用于绑定项目内测试依赖，browserChecks 要求逐项回传有效结果，缺少当前结果会阻断验证。" },
         offset: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "旧问题列表起点，默认 0；每次仍校验，原快照续取使用 resultCursor" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "本次最多返回的问题数，默认 40" },
         resultCursor: { type: "string", pattern: "^[a-f0-9]{32}:[0-9]+$", description: "读取同进程原扫描快照，不重新扫描；使用 structuredContent.nextCursor" },
@@ -658,7 +657,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        scanPath: { type: "string", description: "扫描路径，默认 src/views" },
+        scanPath: { type: "string", description: "扫描路径，默认取项目页面目录（未配置时 src/views）" },
         limit: { type: "number", description: "最多返回页面数，默认 40，最大 1000；可配合 scanPath 分批读取" },
       },
       required: [],
@@ -674,7 +673,7 @@ const DESCRIPTORS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "页面目录或 index.vue 路径，默认 src/views" },
+        path: { type: "string", description: "页面目录或 index.vue 路径，默认取项目页面目录（未配置时 src/views）" },
         artifact: { type: "string", enum: ["blueprint", "mirror"], description: "默认 blueprint；mirror 从真实实现提取领域镜像，不读取旧 JSON 的功能声明" },
         bundle: { type: "boolean", description: "mirror 导出时嵌入本地依赖源码，默认 false" },
         domain: { type: "string", description: "可选领域名；不传则从 src/views/<domain>/ 推断" },
@@ -845,6 +844,8 @@ const RISK_PROFILES = Object.freeze({
 
 const TOOL_RISK_PROFILE = Object.freeze({
   wls_task: "writeLocalNonIdempotent", wls_route: "readLocal", wls_explain: "readLocal", wls_status: "readLocal", wls_doctor_host: "readLocal",
+  wls_flow_generate: "readLocal", wls_flow_validate: "readLocal", wls_flow_diff: "readLocal",
+  wls_flow_query: "readRemote", wls_flow_change: "writeRemoteDestructive", wls_flow_plan: "writeLocalIdempotent",
   wls_domain_query: "readRemote",
   wls_menu_query: "readRemote",
   wls_menu_upsert: "writeRemoteIdempotent",
@@ -890,7 +891,7 @@ function effectMetadata(descriptor) {
   const businessReadOnly = descriptor.observabilityAction || RISK_PROFILES[TOOL_RISK_PROFILE[descriptor.name]].readOnlyHint;
   const records = descriptor.observabilityAction ? descriptor.name === "wls_task" : true;
   return { wl: { businessReadOnly, businessIdempotent: RISK_PROFILES[TOOL_RISK_PROFILE[descriptor.name]].idempotentHint, recordsOwnReceipt: records,
-    sideEffects: records ? `${businessReadOnly ? "业务输入只读；" : "按工具原写入/确认边界；"}写本包任务计划或执行回执；resultCursor 续取只读已扫描结果`
+    sideEffects: records ? `${businessReadOnly ? "业务输入只读；" : "按工具原写入/确认边界；"}写本包任务计划或执行回执${descriptor.name === "wls_validate_page" ? "；resultCursor 续取只读已扫描结果" : ""}`
       : "无写入；不证明宿主已加载或执行检查" } };
 }
 

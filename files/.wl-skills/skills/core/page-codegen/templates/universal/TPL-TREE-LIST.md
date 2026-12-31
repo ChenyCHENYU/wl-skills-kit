@@ -52,9 +52,10 @@ export const modalConfig = {
   },
   formItems: [
     { name: "name", label: "名称", showColon: false, placeholder: "请输入名称" }
-  ] satisfies BaseFormItemDesc<any>[]
+  ] satisfies BaseFormItemDesc<Row>[]
 };
 
+/** 按当前树节点组织列表查询与编辑操作。 */
 export function createPage(
   modalRef: Ref<InstanceType<typeof CFormModal> | undefined>
 ) {
@@ -195,7 +196,10 @@ import {
 const modalRef = ref<InstanceType<typeof c_formModal>>();
 const vm = createPage(modalRef);
 const tableRef = toRef(vm, "tableRef");
-onMounted(() => vm.initialize());
+onMounted(() => {
+  // 当前项目请求层已显示错误，首屏查询不再上报同一次失败。
+  void vm.initialize().catch(() => undefined);
+});
 </script>
 
 <style scoped lang="scss">

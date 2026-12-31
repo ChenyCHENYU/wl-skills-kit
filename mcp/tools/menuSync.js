@@ -10,7 +10,7 @@ const {
   deleteMenu,
 } = require("../api/menuApi");
 const { writeBlockReason } = require("../write-guard");
-const { createPlanHash } = require("../../lib/plan-hash");
+const { backendPlanHash } = require("../../lib/plan-hash");
 const {
   blockedResult,
   completedResult,
@@ -20,6 +20,7 @@ const {
 } = require("../tool-result");
 const {
   buildMenuBody,
+  checkedMenus,
   cleanCell,
   findExisting,
   findLatestReport,
@@ -36,6 +37,10 @@ const {
   splitMarkdownRow,
 } = require("../menu/menu-support");
 
+const ORDER_ONLY_FIELDS = ["id", "sysAppNo", "menuName", "menuNameCode", "parentId", "type", "path", "icon", "orderNum", "useCache", "common", "hidden", "editMode", "component", "permission"];
+const ORDER_NUMBER_FIELDS = new Set(["orderNum", "useCache", "common"]);
+const ORDER_BOOLEAN_FIELDS = new Set(["hidden", "editMode"]);
+
 async function resolveMenuDomain(config) {
   const configured = config.menu?.domainId;
   if (configured && !String(configured).includes("domainId")) return { ok: true, domainId: configured };
@@ -50,11 +55,11 @@ async function queryMenuState(config) {
   if (!domain.ok) throw new Error(`未能自动获取 domainId：${domain.error}`);
   const query = await queryMenuTree(domain.domainId, config);
   if (!query.ok) throw new Error(`查询菜单树失败: ${query.error} (code: ${query.code})`);
-  return { domainId: domain.domainId, tree: query.data, flatMenus: flattenMenus(query.data, null, []) };
+  return { domainId: domain.domainId, tree: query.data, flatMenus: checkedMenus(query.data) };
 }
 
 function stableMenuSnapshot(tree) {
-  return flattenMenus(normalizeTree(tree), null, [])
+  return checkedMenus(tree)
     .map((menu) => ({
       id: stringValue(menu.id),
       parentId: stringValue(menu.parentId),
@@ -68,7 +73,9 @@ function stableMenuSnapshot(tree) {
       orderNum: numberValue(menu.orderNum),
       useCache: numberValue(menu.useCache),
       common: numberValue(menu.common),
-      hidden: booleanValue(menu.hidden),
+      hidden: orderBooleanFieldValue(menu.hidden),
+      editMode: orderBooleanFieldValue(menu.editMode),
+      icon: stringValue(menu.icon),
     }))
     .sort((left, right) => left.id.localeCompare(right.id));
 }
@@ -79,10 +86,6 @@ function stringValue(value) {
 
 function numberValue(value) {
   return value == null ? null : Number(value);
-}
-
-function booleanValue(value) {
-  return value == null ? null : Boolean(value);
 }
 
 function firstNonEmpty(...values) {
@@ -156,40 +159,16 @@ async function handleMenuDelete(args, config) {
   }
   const cascade = args.cascadeChildren !== false;
 
-  // ① 查询当前菜单树，定位要删的节点及其子树
-  const state = await queryMenuState(config);
-  const flatAll = flattenMenus(normalizeTree(state.tree), null, []);
-
-  // ② 收集要删除的完整 ID 列表（含子节点）
-  const toDelete = [];
-  const visited = new Set();
-  function collect(id) {
-    if (visited.has(String(id))) return;
-    visited.add(String(id));
-    const node = flatAll.find((n) => String(n.id) === String(id));
-    if (node) {
-      if (cascade) {
-        const kids = node.children || node.childList || [];
-        for (const kid of kids) collect(kid.id);
-      }
-      toDelete.push({ id: node.id, menuName: node.menuName, type: node.type, path: node.path || "" });
-    } else {
-      // ID 不在当前树里，仍允许删（可能是无权限的节点）
-      toDelete.push({ id, menuName: "(未知节点)", type: "?", path: "" });
-    }
+  let plan;
+  try {
+    const state = await queryMenuState(config);
+    const items = deletionOrder(menuIds, state.flatMenus, cascade);
+    const value = { schemaVersion: 1, domainId: String(state.domainId), mode: "delete", cascade, items };
+    plan = { ...value, planHash: backendPlanHash("menu-delete", value, config) };
+  } catch (error) {
+    return blockedResult(error.message, "blocked", { mode: args.confirmApply === true ? "apply" : "preview" });
   }
-  for (const id of menuIds) collect(id);
-
-  // ③ 计算 planHash
-  const planValue = {
-    schemaVersion: 1,
-    domainId: String(state.domainId),
-    mode: "delete",
-    cascade,
-    items: toDelete.map((d) => ({ id: d.id, menuName: d.menuName })),
-  };
-  const plan = { ...planValue, planHash: createPlanHash("menu-delete", planValue) };
-
+  const toDelete = plan.items;
   // ④ 未确认 → 只预览
   if (args.confirmApply !== true) {
     const lines = [
@@ -210,28 +189,78 @@ async function handleMenuDelete(args, config) {
   const blocked = writeBlockReason(config);
   if (blocked) return blockedResult(blocked, "blocked", { mode: "delete" });
 
-  // ⑥ 执行删除（自底向上）
-  const rows = [];
-  // 反转：先删子节点再删父节点
-  const ordered = [...toDelete].reverse();
-  for (const item of ordered) {
-    const result = await deleteMenu(item.id, config);
-    rows.push({
-      action: "删除",
-      menuName: item.menuName,
-      id: item.id,
-      ok: result.ok,
-      status: result.ok ? "✅ 成功" : `❌ 失败: ${result.error}`,
-    });
+  return executeDeletion(plan, config);
+}
+
+function deletionOrder(ids, menus, cascade) {
+  const byId = new Map(menus.map(menu => [String(menu.id), menu]));
+  const children = new Map();
+  for (const menu of menus) {
+    const parent = stringValue(menu.parentId);
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(String(menu.id));
   }
-  const text = formatMenuRows(rows);
-  return toolResult(text, {
-    ok: true,
-    state: "completed",
-    mode: "delete",
-    count: rows.filter((r) => r.ok).length,
-    results: rows,
-  });
+  const ordered = [];
+  const done = new Set();
+  const requested = new Set(ids.map(String));
+  const active = new Set();
+  function visit(id) {
+    if (done.has(id)) return;
+    const menu = byId.get(id);
+    if (!menu) throw new Error(`未找到菜单 ${id}，请重新查询菜单树并核对编号。`);
+    if (active.has(id)) throw new Error("菜单存在循环引用，无法确认删除顺序。");
+    active.add(id);
+    for (const child of children.get(id) || []) {
+      if (!cascade && !requested.has(child)) throw new Error("选定菜单仍有未选子菜单，请先核对删除范围。");
+      visit(child);
+    }
+    active.delete(id);
+    done.add(id);
+    ordered.push({ id: menu.id, parentId: menu.parentId, menuName: menu.menuName, type: menu.type, path: menu.path || "" });
+  }
+  for (const id of requested) visit(id);
+  return ordered;
+}
+
+async function verifyDeletion(plan, config) {
+  try {
+    const fresh = await queryMenuState(config);
+    if (String(fresh.domainId) !== plan.domainId) throw new Error("回查应用域已变化");
+    const remaining = new Set(fresh.flatMenus.map(item => String(item.id)));
+    const found = plan.items.map(item => item.id).filter(id => remaining.has(String(id)));
+    return { checked: true, passed: !found.length, remaining: found };
+  } catch {
+    return { checked: false, passed: false };
+  }
+}
+
+async function attemptDeletion(id, config) {
+  try { return (await deleteMenu(id, config)).ok === true; }
+  catch { return false; }
+}
+
+async function executeDeletion(plan, config) {
+  const blocked = new Set();
+  const rows = [];
+  for (const item of plan.items) {
+    const skipped = blocked.has(String(item.id));
+    const ok = !skipped && await attemptDeletion(item.id, config);
+    if (!ok) blocked.add(stringValue(item.parentId));
+    rows.push({ action: "删除", menuName: item.menuName, id: item.id, ok, skipped,
+      status: skipped ? "跳过，子菜单删除失败" : ok ? "删除请求成功" : "删除失败，请核对当前菜单树" });
+  }
+  return deletionResult(plan, rows, config);
+}
+
+async function deletionResult(plan, rows, config) {
+  const count = rows.filter(row => row.ok).length;
+  const verification = count ? await verifyDeletion(plan, config) : { checked: false, passed: false };
+  const ok = count === rows.length && verification.passed;
+  const state = ok ? "completed" : count ? "partial" : "apply-failed";
+  const reason = ok ? "已回查确认删除。" : "删除未全部确认，请重新查询菜单树并核对剩余项。";
+  return toolResult(`${formatMenuRows(rows)}\n${reason}`, {
+    ok, state, mode: "apply", planHash: plan.planHash, count, verification, results: rows,
+  }, !ok);
 }
 
 async function handleMenuQuery(config) {
@@ -250,6 +279,13 @@ async function handleMenuQuery(config) {
 }
 
 function directMenuPlan(args, config, menuState) {
+  const existing = new Set(menuState.flatMenus.map(menu => String(menu.id)));
+  const ids = args.items.filter(item => item.id != null).map(item => String(item.id));
+  if (new Set(ids).size !== ids.length) throw new Error("不能重复提交同一菜单编号。");
+  if (args.items.some(item => item.type === "A")) throw new Error("动作按钮请使用 wls_action_upsert，按父菜单和权限码单独核对。");
+  if (args.orderOnly !== true && args.items.some(item => item.id != null && !existing.has(String(item.id)))) {
+    throw new Error("存在未查到的菜单编号，请重新查询当前应用域的菜单。");
+  }
   const value = {
     schemaVersion: 1,
     sysAppNo: config.sysAppNo || "",
@@ -260,7 +296,7 @@ function directMenuPlan(args, config, menuState) {
   };
   return {
     ...value,
-    planHash: createPlanHash("menu-upsert", value),
+    planHash: backendPlanHash("menu-upsert", value, config),
     actions: (value.effectiveItems || args.items).map((item) => ({
       action: item.id ? "update" : "create",
       menuName: item.menuName || "(未命名)",
@@ -283,23 +319,41 @@ function orderOnlyInputError(items) {
 }
 
 function orderOnlyPlan(items, menus) {
-  const fields = ["id", "sysAppNo", "menuName", "menuNameCode", "parentId", "type", "path", "icon", "orderNum", "useCache", "common", "hidden", "editMode", "component", "permission"];
   const byId = new Map(menus.map(menu => [String(menu.id), menu]));
   const expectedItems = [];
   const effectiveItems = [];
   for (const item of items) {
     const existing = byId.get(String(item.id));
     if (!existing) throw new Error(`仅排序拒绝新增/未知菜单：${item.id}`);
-    const desired = { ...Object.fromEntries(fields.filter(key => Object.hasOwn(existing, key)).map(key => [key, existing[key]])), orderNum: item.orderNum };
+    const desired = { ...orderProtectedFields(existing), orderNum: item.orderNum };
     expectedItems.push(desired);
     if (numberValue(existing.orderNum) !== item.orderNum) effectiveItems.push(desired);
   }
   return { orderOnly: true, expectedItems, effectiveItems };
 }
 
+function orderProtectedFields(menu) {
+  return Object.fromEntries(ORDER_ONLY_FIELDS.filter(key => Object.hasOwn(menu, key)).map(key => [key, menu[key]]));
+}
+
+function orderSiblingBaseline(plan, menus) {
+  const parentIds = new Set(plan.effectiveItems.map(menu => stringValue(menu.parentId)));
+  const submitted = new Set(plan.expectedItems.map(menu => stringValue(menu.id)));
+  const scope = { parentIds, submitted };
+  return { ...scope, rows: orderSiblings(menus, scope).map(orderProtectedFields) };
+}
+
+function orderSiblings(menus, scope) {
+  return menus.filter(menu => menu.id != null && scope.parentIds.has(stringValue(menu.parentId)) && !scope.submitted.has(stringValue(menu.id)));
+}
+
 async function buildDirectMenuPlan(args, config) {
   if (!Array.isArray(args.items) || args.items.length === 0) throw new Error("参数错误：items 必须是非空数组");
-  return directMenuPlan(args, config, await queryMenuState(config));
+  const menuState = await queryMenuState(config);
+  const plan = directMenuPlan(args, config, menuState);
+  // 只为确认后的真实写入保留同组读取证据，预览及 planHash 结构保持兼容。
+  if (args.confirmApply === true && plan.effectiveItems?.length) plan.siblingBaseline = orderSiblingBaseline(plan, menuState.flatMenus);
+  return plan;
 }
 
 function formatDirectMenuPreview(plan) {
@@ -336,16 +390,110 @@ async function verifyOrderOnly(plan, config) {
   try {
     const current = await queryMenuState(config);
     const byId = new Map(current.flatMenus.map(menu => [String(menu.id), menu]));
-    const mismatches = plan.expectedItems.filter(item => orderRowChanged(item, byId.get(String(item.id)))).map(item => item.id);
-    return { checked: true, mismatches, passed: mismatches.length === 0 };
+    const differences = plan.expectedItems.map(item => ({ id: item.id, fields: orderRowDifferences(item, byId.get(String(item.id))) })).filter(item => item.fields.length);
+    const mismatches = differences.map(item => item.id);
+    const untargetedDrift = orderSiblingDrift(plan.siblingBaseline, current.flatMenus, byId);
+    return { checked: true, mismatches, passed: !mismatches.length && !untargetedDrift.length,
+      ...(differences.length ? { differences } : {}), checkedParentIds: [...plan.siblingBaseline.parentIds], ...(untargetedDrift.length ? { untargetedDrift } : {}) };
   } catch {
     return { checked: false, passed: false, mismatches: [], reason: "菜单排序写入后的实际数据回查失败，不宣称排序已生效" };
   }
 }
 
-function orderRowChanged(expected, actual) {
-  if (!actual || numberValue(actual.orderNum) !== expected.orderNum) return true;
-  return ["parentId", "path", "component", "type", "permission", "menuNameCode"].some(key => stringValue(expected[key]) !== stringValue(actual[key]));
+function orderSiblingDrift(baseline, menus, byId) {
+  const beforeIds = new Set(baseline.rows.map(menu => stringValue(menu.id)));
+  const drift = [];
+  for (const before of baseline.rows) {
+    const after = byId.get(stringValue(before.id));
+    const fields = orderRowDifferences(before, after);
+    if (!fields.length) continue;
+    const evidence = { id: before.id, parentId: stringValue(before.parentId) };
+    drift.push(after ? { ...evidence, kind: "changed", fields } : { ...evidence, kind: "missing" });
+  }
+  for (const menu of orderSiblings(menus, baseline)) {
+    if (!beforeIds.has(stringValue(menu.id))) drift.push({ id: menu.id, parentId: stringValue(menu.parentId), kind: "appeared" });
+  }
+  return drift;
+}
+
+function orderRowDifferences(expected, actual) {
+  if (!actual) return ["id"];
+  return ORDER_ONLY_FIELDS.filter(key => orderFieldValue(key, expected[key]) !== orderFieldValue(key, actual[key]));
+}
+
+function orderFieldValue(key, value) {
+  if (ORDER_BOOLEAN_FIELDS.has(key)) return orderBooleanFieldValue(value);
+  if (!ORDER_NUMBER_FIELDS.has(key)) return stringValue(value);
+  if (value == null || value === "") return null;
+  const number = numberValue(value);
+  return Number.isFinite(number) ? number : value;
+}
+
+function orderBooleanFieldValue(value) {
+  if (value == null || value === "") return null;
+  if ([true, 1, "1", "true"].includes(value)) return true;
+  if ([false, 0, "0", "false"].includes(value)) return false;
+  return value;
+}
+
+function orderVerificationAppendix(verification) {
+  if (!verification || verification.passed) return "";
+  if (!verification.checked) return `\n\n⚠️ ${verification.reason}`;
+  const differences = (verification.differences || []).map(item => `${item.id}（${item.fields.join("、")}）`).join("、");
+  const messages = [];
+  if (differences) messages.push(`菜单排序回查发现字段异常：${differences}。请核对实际记录。`);
+  if (verification.untargetedDrift?.length) messages.push(untargetedDriftText(verification.untargetedDrift));
+  return messages.map(message => `\n\n⚠️ ${message}`).join("");
+}
+
+function untargetedDriftText(drift) {
+  const labels = { appeared: "出现", missing: "未查到", changed: "字段变化" };
+  const details = drift.map(item => `${item.id}（${labels[item.kind]}${item.fields ? `：${item.fields.join("、")}` : ""}；父级 ${item.parentId || "根"}）`).join("、");
+  return `排序前后发现同组未提交菜单变化：${details}。变化原因尚未确认。`;
+}
+
+// Permission-tree membership proves visibility only. Confirm the submitted
+// fields in the exact domain, including when the save endpoint returns no ID.
+async function verifyMenuFields(plan, rows, config) {
+  if (!rows.every(row => row.ok)) return { checked: false, passed: false, reason: "有请求失败或跳过，未确认整批结果" };
+  try {
+    const result = await queryMenuTree(plan.domainId, config);
+    if (!result.ok) throw new Error("菜单回查未成功");
+    const current = checkedMenus(result.data);
+    const existing = new Set(plan.remoteTree.map(row => row.id));
+    const byId = new Map(current.map(menu => [String(menu.id), menu]));
+    const created = current.filter(menu => !existing.has(String(menu.id)));
+    const seen = new Set();
+    const differences = [];
+    for (const row of rows) {
+      const fields = savedMenuDifferences(row, { byId, existing, created, seen });
+      if (fields.length) differences.push({ id: row.id, fields });
+    }
+    return { checked: true, passed: differences.length === 0, differences };
+  } catch {
+    return { checked: false, passed: false, reason: "未取得完整的应用域菜单树" };
+  }
+}
+
+function savedMenuDifferences(row, { byId, existing, created, seen }) {
+  const expected = row.item;
+  const match = row.id === "(新增)" ? created.filter(menu => menuIdentity(menu) === menuIdentity(expected))
+    : [byId.get(String(row.id))];
+  if (match.length !== 1 || !match[0]) return ["id"];
+  const [actual] = match;
+  const id = String(actual.id);
+  if (seen.has(id) || (expected.id == null && existing.has(id))) return ["id"];
+  seen.add(id);
+  row.id = actual.id;
+  return ORDER_ONLY_FIELDS.filter(key => expected[key] !== undefined && orderFieldValue(key, expected[key]) !== orderFieldValue(key, actual[key]));
+}
+
+function fieldsAppendix(verification) {
+  if (verification.passed) return "\n\n✅ 已回查应用域菜单，提交字段与实际记录一致。";
+  const issue = verification.checked
+    ? verification.differences.map(row => row.id + "（" + row.fields.join("、") + "）").join("、")
+    : verification.reason;
+  return "\n\n⚠️ 菜单结果未确认，" + issue + "。请核对实际记录，勿重复提交。";
 }
 
 function visibilityCandidate(row) {
@@ -371,7 +519,9 @@ async function verifyPermissionTreeVisibility(rows, config) {
       error: `${result.error} (code: ${result.code})`,
     };
   }
-  const visibleMenus = flattenMenus(normalizeTree(result.data), null, []);
+  let visibleMenus;
+  try { visibleMenus = checkedMenus(result.data); }
+  catch (error) { return { checked: false, error: error.message }; }
   const visibleIds = new Set(visibleMenus.map((menu) => String(menu.id || "")).filter(Boolean));
   const visibleIdentities = new Set(visibleMenus.map(menuIdentity));
   const missing = candidates
@@ -397,7 +547,7 @@ async function verifyPermissionTreeVisibility(rows, config) {
 
 function visibilityAppendix(visibility) {
   if (!visibility.checked) {
-    return `\n\n⚠️ 菜单已写入，但当前用户权限树可见性回查失败：${visibility.error}。请勿据此认定页面可见。`;
+    return `\n\n⚠️ 当前用户权限树可见性回查失败：${visibility.error}。请勿据此认定页面可见。`;
   }
   if (visibility.missingCount === 0) {
     return `\n\n✅ 当前用户权限树可见性回查通过（${visibility.visibleCount} 条）。`;
@@ -405,8 +555,8 @@ function visibilityAppendix(visibility) {
   const details = visibility.missing
     .map((item) => `${item.menuName}(id=${item.id}, path=${item.path}, permission=${item.permission || "<空>"})`)
     .join("、");
-  return `\n\n⚠️ 写入成功，但有 ${visibility.missingCount} 条未出现在当前用户权限树：${details}。` +
-    "permission 是可见性过滤条件；请清空该字段，或先把对应权限码授予当前角色后再回查。";
+  return `\n\n⚠️ 有 ${visibility.missingCount} 条未出现在当前用户权限树：${details}。` +
+    "permission 是可见性过滤条件；请先核对当前账号和预期授权范围。";
 }
 
 function visibilityWarnings(visibility) {
@@ -414,14 +564,15 @@ function visibilityWarnings(visibility) {
     return [{ code: "MENU_VISIBILITY_UNVERIFIED", message: visibility.error }];
   }
   return visibility.missingCount > 0
-    ? [{ code: "MENU_NOT_VISIBLE", message: "菜单已持久化，但当前用户权限树不可见", items: visibility.missing }]
+    ? [{ code: "MENU_NOT_VISIBLE", message: "当前用户权限树不可见", items: visibility.missing }]
     : [];
 }
 
 function formatMenuRows(rows) {
   const successCount = rows.filter((row) => row.ok).length;
+  const skipped = rows.filter(row => row.skipped).length;
   const lines = [
-    `菜单操作完成：成功 ${successCount} 条，失败 ${rows.length - successCount} 条`, "",
+    `菜单操作结果：请求成功 ${successCount} 条，失败 ${rows.length - successCount - skipped} 条，跳过 ${skipped} 条`, "",
     "| 操作 | 菜单名 | ID | 状态 |", "|---|---|---|---|",
   ];
   for (const row of rows) lines.push(`| ${row.action} | ${row.menuName} | ${row.id} | ${row.status} |`);
@@ -457,6 +608,10 @@ async function handleMenuUpsert(args = {}, config) {
   if (stale) return stale;
   const rows = [];
   for (const item of plan.effectiveItems || args.items) rows.push(await saveMenuRow(item, config));
+  if (!plan.orderOnly) {
+    const entries = rows.map((row, i) => ({ ...row, item: plan.items[i] }));
+    return completeMenuWrite(plan, entries, config, formatMenuRows(rows));
+  }
   return completeDirectMenu(plan, rows, config);
 }
 
@@ -464,7 +619,7 @@ async function completeDirectMenu(plan, rows, config) {
   const orderVerification = await verifyOrderOnly(plan, config);
   const ok = rows.every((row) => row.ok) && (!orderVerification || orderVerification.passed);
   const visibility = await verifyPermissionTreeVisibility(rows, config);
-  const result = completedResult(`${formatMenuRows(rows)}${visibilityAppendix(visibility)}`, {
+  const result = completedResult(`${formatMenuRows(rows)}${orderVerificationAppendix(orderVerification)}${visibilityAppendix(visibility)}`, {
     planHash: plan.planHash,
     results: rows,
     visibility,
@@ -472,6 +627,19 @@ async function completeDirectMenu(plan, rows, config) {
     ...(orderVerification ? { orderVerification } : {}),
   });
   return ok ? result : { ...result, isError: true, structuredContent: { ...result.structuredContent, ok: false, state: "partial" } };
+}
+
+async function completeMenuWrite(plan, rows, config, text, extra = {}) {
+  const verification = await verifyMenuFields(plan, rows, config);
+  const visibility = await verifyPermissionTreeVisibility(rows.map(row => ({
+    ...row.item, id: row.id, permission: row.permission, ok: row.ok,
+  })), config);
+  const ok = verification.passed;
+  const visibleText = rows.some(row => row.ok) ? visibilityAppendix(visibility) : "";
+  return toolResult(text + fieldsAppendix(verification) + visibleText, {
+    ok, state: ok ? "completed" : "partial", mode: "apply", planHash: plan.planHash, ...extra,
+    results: rows, verification, visibility, warnings: visibilityWarnings(visibility),
+  }, !ok);
 }
 
 function reportParentId(config) {
@@ -488,6 +656,7 @@ function validateReportInputs(config, reportPath, parsed) {
   if (parsed.dirs.length === 0 && parsed.pages.length === 0) {
     throw new Error(`未从报告解析到菜单数据：${path.relative(getProjectRoot(), reportPath)}`);
   }
+  if (new Set(parsed.dirs.map(item => item.menuName)).size !== parsed.dirs.length) throw new Error("一级目录名称重复，请先明确每个子菜单的归属。");
   return parentId;
 }
 
@@ -498,10 +667,10 @@ function reportPlanRows(parsed, config, parentId, flatMenus) {
   const rows = [];
   for (let index = 0; index < parsed.dirs.length; index += 1) {
     const item = parsed.dirs[index];
-    const existing = findExisting(flatMenus, { ...item, parentId });
     const body = buildMenuBody(item, config, parentId, parentCode, item.orderNum || index + 1);
+    const existing = findExisting(flatMenus, body);
     if (existing) body.id = existing.id;
-    dirIds.set(item.menuName, existing?.id || `[pending:${item.path}]`);
+    dirIds.set(item.menuName, { id: existing?.id || `[pending:${item.path}]`, code: body.menuNameCode });
     rows.push({ action: existing ? "update" : "create", item: body });
   }
   appendPagePlanRows({ rows, pages: parsed.pages, config, rootParentId: parentId, parentCode, dirIds, flatMenus });
@@ -512,12 +681,12 @@ function appendPagePlanRows(context) {
   const { rows, pages, config, rootParentId, parentCode, dirIds, flatMenus } = context;
   for (let index = 0; index < pages.length; index += 1) {
     const item = pages[index];
-    const parentId = dirIds.get(item.parentMenuName) || rootParentId;
-    const parent = flatMenus.find((menu) => String(menu.id) === String(parentId)) || {};
-    const existing = findExisting(flatMenus, { ...item, parentId });
-    const body = buildMenuBody(item, config, parentId, parent.menuNameCode || parentCode, index + 1);
+    const directory = dirIds.get(item.parentMenuName);
+    if (item.parentMenuName && !directory) throw new Error("报告中的子菜单找不到对应的一级目录，请核对目录名称。");
+    const body = buildMenuBody(item, config, directory?.id || rootParentId, directory?.code || parentCode, index + 1);
+    const existing = findExisting(flatMenus, body);
     if (existing) body.id = existing.id;
-    rows.push({ action: existing ? "update" : "create", item: body });
+    rows.push({ action: existing ? "update" : "create", item: body, parentMenuName: item.parentMenuName });
   }
 }
 
@@ -529,7 +698,7 @@ async function buildReportPlan(args, config) {
   const rows = reportPlanRows(parsed, config, parentId, menuState.flatMenus);
   const rel = path.relative(getProjectRoot(), reportPath).replace(/\\/g, "/");
   const value = { schemaVersion: 1, sysAppNo: config.sysAppNo, domainId: String(menuState.domainId), parentId: String(parentId), reportPath: rel, parsed, remoteTree: stableMenuSnapshot(menuState.tree) };
-  return { ...value, planHash: createPlanHash("menu-report-sync", value), rows, parsed, menuState };
+  return { ...value, planHash: backendPlanHash("menu-report-sync", value, config), rows, parsed, menuState };
 }
 
 async function saveDirectoryPlans(plan, config, rows) {
@@ -538,7 +707,7 @@ async function saveDirectoryPlans(plan, config, rows) {
     const saved = await saveMenu(entry.item, config);
     const savedData = Object(saved.data);
     const id = firstNonEmpty(savedData.id, entry.item.id);
-    if (saved.ok && id) dirIds.set(entry.item.menuName, id);
+    if (saved.ok && id && (!entry.item.id || String(id) === String(entry.item.id))) dirIds.set(entry.item.menuName, id);
     rows.push({ ...entry, id: firstNonEmpty(id, "(新增)"),
       permission: firstDefined(savedData.permission, entry.item.permission, ""),
       ok: saved.ok, status: saved.ok ? "✅ 成功" : `❌ ${saved.error}` });
@@ -549,8 +718,11 @@ async function saveDirectoryPlans(plan, config, rows) {
 async function savePagePlans(plan, config, dirIds, rows) {
   for (const entry of plan.rows.filter((row) => row.item.type === "C")) {
     const item = { ...entry.item };
-    const source = plan.parsed.pages.find((page) => page.menuName === item.menuName);
-    if (source && dirIds.has(source.parentMenuName)) item.parentId = dirIds.get(source.parentMenuName);
+    if (entry.parentMenuName && !dirIds.has(entry.parentMenuName)) {
+      rows.push({ ...entry, ok: false, skipped: true, status: "跳过，未确认父目录编号" });
+      continue;
+    }
+    if (entry.parentMenuName) item.parentId = dirIds.get(entry.parentMenuName);
     const saved = await saveMenu(item, config);
     const savedData = Object(saved.data);
     rows.push({ ...entry, item, id: firstNonEmpty(savedData.id, item.id, "(新增)"),
@@ -561,7 +733,7 @@ async function savePagePlans(plan, config, dirIds, rows) {
 
 function formatReportRows(plan, rows, mode) {
   const lines = [
-    `${mode === "apply" ? "✅" : "🔍"} SYS_MENU_INFO ${mode === "apply" ? "同步完成" : "同步预览"}：${plan.reportPath}`,
+    `${mode === "apply" ? "📋" : "🔍"} SYS_MENU_INFO ${mode === "apply" ? "同步结果" : "同步预览"}：${plan.reportPath}`,
     "", `- 一级目录：${plan.parsed.dirs.length}`, `- 二级菜单：${plan.parsed.pages.length}`,
     `- planHash：${plan.planHash}`, "", "| 操作 | 类型 | 菜单名 | path | parentId | 状态 |",
     "|---|---|---|---|---|---|",
@@ -589,22 +761,9 @@ async function handleMenuSyncFromReport(args = {}, config) {
   const rows = [];
   const dirIds = await saveDirectoryPlans(plan, config, rows);
   await savePagePlans(plan, config, dirIds, rows);
-  const ok = rows.every((row) => row.ok);
-  const visibilityRows = rows.map((row) => ({
-    ...row.item,
-    id: row.id,
-    permission: row.permission,
-    ok: row.ok,
-  }));
-  const visibility = await verifyPermissionTreeVisibility(visibilityRows, config);
-  const result = completedResult(`${formatReportRows(plan, rows, "apply")}${visibilityAppendix(visibility)}`, {
-    planHash: plan.planHash,
+  return completeMenuWrite(plan, rows, config, formatReportRows(plan, rows, "apply"), {
     summary: { directories: plan.parsed.dirs.length, pages: plan.parsed.pages.length },
-    results: rows,
-    visibility,
-    warnings: visibilityWarnings(visibility),
   });
-  return ok ? result : { ...result, isError: true, structuredContent: { ...result.structuredContent, ok: false, state: "partial" } };
 }
 module.exports = {
   handleDomainQuery,

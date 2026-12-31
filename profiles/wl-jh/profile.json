@@ -1,0 +1,78 @@
+{
+  "id": "wl-jh",
+  "skills": {
+    "api-contract": "files/.wl-skills/skills/core/api-contract/SKILL.md",
+    "business-doc-extract": "files/.wl-skills/skills/core/business-doc-extract/SKILL.md",
+    "convention-audit": "files/.wl-skills/skills/core/convention-audit/SKILL.md",
+    "page-codegen": "files/.wl-skills/skills/core/page-codegen/SKILL.md",
+    "prototype-scan": "files/.wl-skills/skills/core/prototype-scan/SKILL.md",
+    "spec-doc-parse": "files/.wl-skills/skills/core/spec-doc-parse/SKILL.md",
+    "status-column-audit": "files/.wl-skills/skills/core/status-column-audit/SKILL.md",
+    "template-extract": "files/.wl-skills/skills/core/template-extract/SKILL.md",
+    "code-fix": "files/.wl-skills/skills/ops/code-fix/SKILL.md",
+    "standard-env-config": "files/.wl-skills/skills/ops/standard-env-config/SKILL.md",
+    "approval-flow": "files/.wl-skills/skills/sync/approval-flow/SKILL.md",
+    "dict-sync": "files/.wl-skills/skills/sync/dict-sync/SKILL.md",
+    "menu-sync": "files/.wl-skills/skills/sync/menu-sync/SKILL.md",
+    "permission-sync": "files/.wl-skills/skills/sync/permission-sync/SKILL.md"
+  },
+  "standards": [],
+  "tools": [
+    "wls_flow_generate",
+    "wls_flow_validate",
+    "wls_flow_diff",
+    "wls_flow_query",
+    "wls_flow_change",
+    "wls_flow_plan",
+    "wls_domain_query",
+    "wls_menu_query",
+    "wls_menu_upsert",
+    "wls_menu_delete",
+    "wls_menu_sync_from_report",
+    "wls_dict_query",
+    "wls_dict_bootstrap",
+    "wls_dict_upsert",
+    "wls_role_query",
+    "wls_role_upsert",
+    "wls_assignable_menus_query",
+    "wls_role_assign_menus",
+    "wls_action_query",
+    "wls_action_upsert",
+    "wls_code_scan",
+    "wls_route_check",
+    "wls_standard_env_scan",
+    "wls_standard_env_apply",
+    "wls_standard_env_verify",
+    "wls_project_snapshot",
+    "wls_template_extract",
+    "wls_template_validate",
+    "wls_template_search",
+    "wls_template_diff",
+    "wls_template_audit",
+    "wls_doctor_ui",
+    "wls_git_log_extract",
+    "wls_audit_report_push"
+  ],
+  "generators": [
+    {
+      "revision": 1,
+      "module": "templates/scenario-compiler.js"
+    },
+    {
+      "revision": 2,
+      "module": "templates/scenario-compiler-pinned.cjs"
+    },
+    {
+      "revision": 3,
+      "module": "templates/scenario-compiler-pinned.cjs"
+    },
+    {
+      "revision": 4,
+      "module": "templates/scenario-compiler-pinned.cjs"
+    },
+    {
+      "revision": 5,
+      "module": "templates/scenario-compiler-pinned.cjs"
+    }
+  ]
+}

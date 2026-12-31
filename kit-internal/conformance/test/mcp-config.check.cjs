@@ -33,6 +33,7 @@ for (const [host, rel, segments, expected] of [
   ["kilo", ".kilo/kilo.jsonc", ["mcp", "wl-skills"], value => value.type === "local" && Array.isArray(value.command) && value.enabled === true],
   ["copilot", ".mcp.json", ["mcpServers", "wl-skills"], value => value.command === "node" && !value.cwd],
   ["cursor", ".cursor/mcp.json", ["mcpServers", "wl-skills"], value => value.command === "node"],
+  ["trae", ".trae/mcp.json", ["mcpServers", "wl-skills"], value => value.command === "node" && !("disabled" in value)],
   ["kiro", ".kiro/settings/mcp.json", ["mcpServers", "wl-skills"], value => value.disabled === false],
   ["roo", ".roo/mcp.json", ["mcpServers", "wl-skills"], value => value.disabled === false],
   ["claude", ".mcp.json", ["mcpServers", "wl-skills"], value => value.command === "node" && !value.disabled],
@@ -199,4 +200,26 @@ test("a stale path mixed with a custom launcher cannot receive a managed repair 
   const inspect = previous => core.inspectMcpConfiguration({ projectRoot: root, packageName: PACKAGE, host: "zcode", previous });
   assert.equal(inspect({ [rel]: updatedHashes }).status, "different-launch", "even owned custom arguments are not pure relocation");
   assert.equal(fs.readFileSync(path.join(root, rel), "utf8"), content);
+});
+
+test("desktop cache does not write dangling project commands, suppress local services or claim user entries", t => {
+  assert.equal(require("../support/mcp-config.cjs").describeMcpIntegration("@agile-team/wl-skills-kit").externalSetup, "skip-mcp");
+  const root = fixture(t);
+  const previous = apply(root, plan(root));
+  const raw = fs.readFileSync(path.join(root, ".codex/config.toml"), "utf8");
+  const before = process.env.WL_SETUP_EXTERNAL_PACKAGE;
+  t.after(() => {
+    if (before === undefined) delete process.env.WL_SETUP_EXTERNAL_PACKAGE;
+    else process.env.WL_SETUP_EXTERNAL_PACKAGE = before;
+  });
+  process.env.WL_SETUP_EXTERNAL_PACKAGE = "1";
+  const deferred = plan(root, { hosts: ["trae"], previous });
+  assert.equal(deferred.diagnostics[0].status, "external-runtime");
+  assert.deepEqual(deferred.files, []);
+  assert.deepEqual(deferred.records, previous);
+  assert.equal(fs.readFileSync(path.join(root, ".codex/config.toml"), "utf8"), raw);
+  assert.equal(plan(root, { hosts: ["trae"] }).files.length, 0);
+  assert.equal(plan(root, { previous, remove: true }).files[0].action, "remove");
+  runtime(root);
+  assert.equal(plan(root, { hosts: ["trae"] }).files[0].path, ".trae/mcp.json");
 });

@@ -17,10 +17,11 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 import { validateScenario, scenarioToPageSpec } from "../lib/scenario-template.js";
-import { compileScenario } from "../lib/scenario-compiler.js";
+import { compileScenario, verifyScenarioRender } from "../lib/scenario-compiler.js";
 import { extractScenario } from "../lib/scenario-extract.js";
 import { compareSpecToCode, validateSpecShape, validateDefinitionDelegation } from "../lib/page-spec.js";
 
@@ -197,7 +198,7 @@ function runtimeFixture() {
 }
 
 describe("codegen 轨：canonical 编译与门禁", () => {
-  const doc = canonicalFixture();
+  const doc = { ...canonicalFixture(), renderRevision: 2 };
   const compiled = compileScenario(doc);
 
   it("编译成功并产出四件套", () => {
@@ -272,6 +273,98 @@ describe("codegen 轨：canonical 编译与门禁", () => {
     });
     const ext = doc2.extensions.find((e) => e.slot === "customMethods");
     expect(ext.code).toBe(doc.extensions[0].code);
+  });
+});
+
+function emittedMount(vue, select, tableRef, loadTree = async () => undefined) {
+  const script = vue.match(/<script setup lang="ts">\n([\s\S]*?)<\/script>/)[1];
+  const ast = parse(script, { sourceType: "module", plugins: ["typescript"] });
+  const call = ast.program.body.find((node) => node.type === "ExpressionStatement" && node.expression.callee?.name === "onMounted");
+  let mounted;
+  new Function("select", "tableRef", "loadTree", "onMounted", script.slice(call.start, call.end))(
+    select, tableRef, loadTree, (callback) => { mounted = callback; },
+  );
+  return mounted;
+}
+
+function legacyHookFixture() {
+  const state = { loading: false, closes: 0, rows: [{ id: "existing" }], failuresShown: 0, reads: 0 };
+  const tableRef = { value: { closeLoading() { state.loading = false; state.closes += 1; } } };
+  // 与 AbstractPageQueryHook 的失败、无响应和成功三条路径一致。
+  const select = async () => {
+    state.loading = true;
+    state.reads += 1;
+    if (state.reads === 1) {
+      state.failuresShown += 1;
+      throw new Error("请求层已报错");
+    }
+    if (state.reads === 2) return null;
+    const response = { data: { records: [{ id: "recovered" }] } };
+    state.rows = response.data.records;
+    tableRef.value.closeLoading();
+    return response;
+  };
+  return { select, tableRef, state };
+}
+
+describe("场景渲染版本与真实挂载边界", () => {
+  it("版本 1 为发布版 2.33.4 的完整产物字节，版本 2 不允许旧产物通过 W1", () => {
+    const doc = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../files/.wl-skills/templates/scenarios/universal/list.scenario.json"), "utf8"));
+    const { renderRevision, generator, ...legacy } = doc;
+    expect(renderRevision).toBe(2);
+    expect(generator).toEqual({ profile: "wl-jh", revision: 3 });
+    const oldFiles = compileScenario(legacy).files;
+    // 对照 2.33.4 安装包同一场景中的四个生成文件。
+    expect(Object.fromEntries(Object.entries(oldFiles).map(([name, data]) => [name, createHash("sha256").update(data).digest("hex")]))).toEqual({
+      "data.ts": "a0ee1bcd3dcf7407069bdb0f0daf5756db194f61749c9d551b0397f0e5d9a4af",
+      "index.vue": "8f6764284d4a42b0989508fe6c461581add4da973e5de44458dbc0a19a74ea44",
+      "index.scss": "a6b45210ad3bb18aa221c99adb523dc637b6f0a4bee93e6698b04d12205b6fc9",
+      "page-spec.json": "1e1b6ca1d9d245e9d76cb86102a56376ff308e9444633f4e6ec470f952a44e36",
+    });
+    expect(compileScenario({ ...legacy, renderRevision: 1 }).files).toEqual(oldFiles);
+    expect(verifyScenarioRender(legacy, { readFile: (name) => oldFiles[name] }).ok).toBe(true);
+    const revised = { ...legacy, renderRevision };
+    const revisedFiles = compileScenario(revised).files;
+    expect(verifyScenarioRender(revised, { readFile: (name) => revisedFiles[name] }).ok).toBe(true);
+    expect(verifyScenarioRender(revised, { readFile: (name) => oldFiles[name] }).ok).toBe(false);
+    expect(verifyScenarioRender(doc, { readFile: (name) => oldFiles[name] }).issues).toContainEqual({ file: "index.vue", kind: "drift" });
+  });
+
+  it("版本 2 拦住已反馈的首屏失败并解除加载，随后恢复正常显示", async () => {
+    const doc = { ...canonicalFixture(), renderRevision: 2 };
+    const { select, tableRef, state } = legacyHookFixture();
+    const mount = emittedMount(compileScenario(doc).files["index.vue"], select, tableRef);
+    await expect(mount()).resolves.toBeUndefined();
+    expect(state).toMatchObject({ loading: false, closes: 1, failuresShown: 1, rows: [{ id: "existing" }] });
+    await expect(mount()).resolves.toBeUndefined();
+    expect(state).toMatchObject({ loading: false, closes: 2, failuresShown: 1, rows: [{ id: "existing" }] });
+    await expect(mount()).resolves.toBeUndefined();
+    expect(state).toMatchObject({ loading: false, closes: 3, failuresShown: 1, rows: [{ id: "recovered" }], reads: 3 });
+    const legacy = emittedMount(compileScenario({ ...doc, renderRevision: 1 }).files["index.vue"], legacyHookFixture().select);
+    await expect(legacy()).rejects.toThrow("请求层已报错");
+  });
+
+  it("不认识的渲染版本和 runtime 轨编译器版本 2 必须阻断", () => {
+    for (const doc of [{ ...canonicalFixture(), renderRevision: 3 }, { ...runtimeFixture(), renderRevision: 2 }]) {
+      expect(validateScenario(doc)).toContain("renderRevision 允许 1，codegen 轨也允许 2");
+    }
+  });
+
+  it("动作处理函数中的注释、括号和字符串可按原样回捞", () => {
+    const doc = { ...canonicalFixture(), renderRevision: 2 };
+    const toolbar = '() => { /* 保留 ] } 与 onClick: 的说明 */ return "https://example.invalid/[,]"; }';
+    const operation = '(row) => { // 保留本段说明\nreturn row.id; }';
+    doc.toolbar[1].handler = toolbar;
+    doc.operations.push({ label: "业务动作", action: "custom", handler: operation });
+    const original = compileScenario(doc).files;
+    const { doc: extracted } = extractScenario({
+      dataContent: original["data.ts"],
+      vueContent: original["index.vue"],
+      pageSpec: JSON.parse(original["page-spec.json"]),
+    });
+    expect(extracted.toolbar[1].handler).toBe(toolbar);
+    expect(extracted.operations.at(-1).handler).toBe(operation);
+    expect(compileScenario(extracted).files).toEqual(original);
   });
 });
 
@@ -384,6 +477,7 @@ describe("codegen 轨：master-detail（新增 pattern）", () => {
     domain: "produce",
     pattern: "master-detail",
     renderTrack: "codegen",
+    renderRevision: 2,
     page: "计划调度",
     pageId: "PLPS001",
     dir: "src/views/produce/planning/dispatch",
@@ -471,6 +565,13 @@ describe("codegen 轨：master-detail（新增 pattern）", () => {
     const bad = JSON.parse(JSON.stringify(doc));
     bad.subTables.push(JSON.parse(JSON.stringify(bad.subTables[0])));
     expect(validateScenario(bad).some((e) => e.includes("仅支持单从表"))).toBe(true);
+  });
+
+  it("主表挂载拒绝仍释放本表加载状态", async () => {
+    const { select, tableRef, state } = legacyHookFixture();
+    const mount = emittedMount(compileScenario(doc).files["index.vue"], select, tableRef);
+    await expect(mount()).resolves.toBeUndefined();
+    expect(state).toMatchObject({ reads: 1, closes: 1, loading: false });
   });
 });
 
@@ -619,6 +720,7 @@ describe("codegen 轨：tree-list / record-form / form-route / change-history（
   }
 
   function expectRoundtripFixedPoint(doc, expectedPattern) {
+    doc = { ...doc, renderRevision: 2 };
     const compiled = compileScenario(doc);
     expect(compiled.ok, JSON.stringify(compiled.errors)).toBe(true);
     // 往返相同仍可能两次输出相同语法错误；实际解析每个模式的完整 TS 产物。
@@ -631,6 +733,7 @@ describe("codegen 轨：tree-list / record-form / form-route / change-history（
       pageSpec: spec,
     });
     expect(doc2.pattern).toBe(expectedPattern);
+    expect(doc2.renderRevision).toBe(2);
     const compiled2 = compileScenario(doc2);
     expect(compiled2.ok, JSON.stringify(compiled2.errors)).toBe(true);
     expect(compiled2.files["data.ts"]).toBe(compiled.files["data.ts"]);
@@ -647,6 +750,21 @@ describe("codegen 轨：tree-list / record-form / form-route / change-history（
     expect(compiled.files["data.ts"]).toContain('tree: "/md/material-class/tree"');
     expect(compiled.files["data.ts"]).toContain("export async function loadTree()");
     expect(compiled.files["data.ts"]).toContain("created.queryParam.value.treeId = data.id");
+    expect(compiled.files["data.ts"]).toContain("Object.assign(created, {");
+    expect(compiled.files["data.ts"]).toContain("created.page.value.current = 1");
+  });
+
+  it("树加载失败仍可走独立列表请求并清除挂载中的加载状态", async () => {
+    const doc = { ...treeListDoc(), renderRevision: 2 };
+    const { select, tableRef, state } = legacyHookFixture();
+    let treeAttempts = 0;
+    const mount = emittedMount(compileScenario(doc).files["index.vue"], select, tableRef, async () => {
+      treeAttempts += 1;
+      throw new Error("树请求失败");
+    });
+    await expect(mount()).resolves.toBeUndefined();
+    expect(treeAttempts).toBe(1);
+    expect(state).toMatchObject({ reads: 1, closes: 1, loading: false });
   });
 
   it("tree-list 的 select 查询项引用实际声明的选项，且完整产物可解析和往返", () => {

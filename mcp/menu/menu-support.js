@@ -54,6 +54,39 @@ function flattenMenus(tree, parentId, result) {
   return result;
 }
 
+// A missing or malformed response is never evidence that a menu disappeared.
+function checkedMenus(data) {
+  if (!Array.isArray(data) && ![data?.records, data?.list, data?.children].some(Array.isArray)) {
+    throw new Error("菜单接口未返回有效的树或列表，无法核对操作范围。");
+  }
+  const roots = normalizeTree(data);
+  if (Number(data.pages) > 1 || Number(data.current) > 1 || Number(data.total) > roots.length) {
+    throw new Error("菜单列表不完整，请先核对分页，不能据此判断菜单不存在。");
+  }
+  const rows = [];
+  const seen = new Set();
+  function visit(node, parentId) {
+    const id = node?.id;
+    if (!["string", "number"].includes(typeof id) || !String(id).trim() || seen.has(String(id))) {
+      throw new Error("菜单编号缺失或重复，无法核对操作范围。");
+    }
+    seen.add(String(id));
+    const children = checkedChildren(node);
+    rows.push({ ...node, parentId: parentId ?? node.parentId ?? null });
+    for (const child of children) visit(child, id);
+  }
+  for (const node of roots) visit(node);
+  return rows;
+}
+
+function checkedChildren(node) {
+  const branches = [node.children, node.childList, node.childrenList].filter(value => value != null);
+  if (branches.some(value => !Array.isArray(value)) || branches.filter(value => value.length).length > 1) {
+    throw new Error("子菜单列表异常，无法核对操作范围。");
+  }
+  return branches.find(value => value.length) || [];
+}
+
 function findExisting(flatMenus, item) {
   return flatMenus.find((menu) => {
     const sameParent =
@@ -244,7 +277,10 @@ function parseReport(content) {
   for (const line of content.split(/\r?\n/)) {
     if (updateReportSection(state, line)) continue;
     const subMenu = line.match(/^###\s+\d+\.\s+(.+?)\s*子菜单/);
-    if (subMenu) state.currentDirName = cleanCell(subMenu[1]);
+    if (subMenu) {
+      state.currentDirName = cleanCell(subMenu[1]);
+      state.header = null;
+    }
     if (!line.trim().startsWith("|") || isDividerRow(line)) continue;
     const cells = splitMarkdownRow(line);
     if (!state.header) {
@@ -362,6 +398,7 @@ function toCamelCase(str) {
 module.exports = {
   buildMenuBody,
   cleanCell,
+  checkedMenus,
   findExisting,
   findLatestReport,
   flattenMenus,

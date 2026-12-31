@@ -10,8 +10,8 @@ const path = require('path')
 function readRawConfig(configPath) {
   try {
     return JSON.parse(fs.readFileSync(configPath, 'utf8'))
-  } catch (e) {
-    throw new Error(`配置文件解析失败: ${e.message}`)
+  } catch {
+    throw new Error('配置文件解析失败，请检查本地配置的 JSON 格式和读取权限')
   }
 }
 
@@ -43,25 +43,31 @@ function validateToken(value) {
   return token
 }
 
-function loadConfig() {
-  const projectRoot = path.resolve(process.env.WL_PROJECT_ROOT || process.cwd())
+function syncConfigPath(root) {
+  const projectRoot = path.resolve(root || process.env.WL_PROJECT_ROOT || process.cwd())
   const compactPath = path.join(projectRoot, '.wl-skills/config/kit-sync.local.json')
   const legacyPath = path.join(projectRoot, '.wl-skills/skills/sync/env.local.json')
-  const configPath = fs.existsSync(compactPath) ? compactPath : legacyPath
+  return [compactPath, legacyPath].find(file => fs.existsSync(file))
+}
 
-  if (!fs.existsSync(configPath)) {
-    throw new Error(
-      `配置文件不存在: ${configPath}\n` +
-      `请先执行本包 init --mcp，然后填写 .wl-skills/config/kit-sync.local.json（兼容旧 .wl-skills/skills/sync/env.local.json）`
-    )
+function loadConfig(root) {
+  const configPath = syncConfigPath(root)
+  if (!configPath) {
+    throw new Error('当前业务操作需要连接后台。请执行 wl-skills update --mcp 生成模板，在本机填写 .wl-skills/config/kit-sync.local.json。无需发送凭据。')
   }
+  try {
+    return resolveSettings(readRawConfig(configPath))
+  } catch (error) {
+    throw new Error(error.message.replace('env.local.json', path.basename(configPath)))
+  }
+}
 
-  const raw = readRawConfig(configPath)
-
+function resolveSettings(raw) {
   return {
     gatewayPath: validateGateway(raw.gatewayPath),
     token: validateToken(process.env.WL_SKILLS_TOKEN || raw.token),
     sysAppNo: raw.sysAppNo || '',
+    ...(raw.tenantId != null ? { tenantId: raw.tenantId } : {}),
     menu: raw.menu || {},
     dict: raw.dict || {},
     network: raw.network || {},
@@ -70,4 +76,4 @@ function loadConfig() {
   }
 }
 
-module.exports = { loadConfig, _internal: { validateGateway, validateToken } }
+module.exports = { loadConfig, syncConfigPath, _internal: { validateGateway, validateToken } }
