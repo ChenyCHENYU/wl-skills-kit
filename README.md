@@ -19,7 +19,7 @@
 
 ## 你可以用它做什么
 
-Kit 面向**已接入的 PC Vue 3 / Web 管理端**。在实际项目根目录安装，多项目工作区中的每个工程独立判断。UniApp、小程序、App、PDA 和移动 H5 沿用各自工具链。AI Skill 模板包 v2.36.1 提供 14 条编码规范、14 个 AI Skill 和 40 个 MCP Tool。可用能力取决于项目绑定，可用 `wl-skills profile --json` 查看。[项目适用范围](./docs/project-scope.md) · [选择项目预设](./docs/kit-profiles.md) · [查看项目配置与差异](./docs/kit-profiles.md#项目只配置差异)
+Kit 面向**已接入的 PC Vue 3 / Web 管理端**。在实际项目根目录安装，多项目工作区中的每个工程独立判断。UniApp、小程序、App、PDA 和移动 H5 沿用各自工具链。AI Skill 模板包 v2.36.2 提供 14 条编码规范、14 个 AI Skill 和 40 个 MCP Tool。可用能力取决于项目绑定，可用 `wl-skills profile --json` 查看。[项目适用范围](./docs/project-scope.md) · [选择项目预设](./docs/kit-profiles.md) · [查看项目配置与差异](./docs/kit-profiles.md#项目只配置差异)
 
 | 我想做 | 从这里开始 |
 | --- | --- |
@@ -94,15 +94,16 @@ MCP 规划默认返回摘要。查原始记录时，给 `wls_status` 传同一 `
 | 预览升级后的入口变化 | `wl-skills update --dry-run` |
 | 读取当前版本的公开命令、Skill 和 MCP 参数 | `wl-skills protocol describe --json` |
 
-### PC 页面生成前检查
+### PC 页面、组件和公共脚本生成前检查
 
 在已接入 Git Standards 页面规则的可信 Vue 3 + TypeScript 工程根目录，用目标路径检查草稿。未接入的工程沿用自身工具链。
 
 ```sh
 npx --no-install wl-page-check src/views/orders/list/data.ts < draft.ts
+npx --no-install wl-page-check src/shared/utility.ts < draft-shared.ts
 ```
 
-命令按目标路径加载工程的 Prettier 和 ESLint，先格式化再检查。通过后的正文写到标准输出，配置路径和警告写到标准错误。缺少配置、目标被忽略或检查出错时返回非零。先核对退出码和警告，再保存正文，切勿直接重定向到原文件。保存后仍需运行项目检查。
+支持 `src` 下的 Vue、JS、JSX、TS、TSX、MJS、CJS、MTS 和 CTS 草稿。按实际路径加载工程的 Prettier 和 ESLint，先格式化再检查。页面与公共脚本分别使用自身目录的规则。通过后的正文写到标准输出，配置路径和警告写到标准错误。缺少配置、目标被忽略或检查出错时返回非零。先核对退出码和警告，再保存正文，切勿直接重定向到原文件。保存后仍需运行项目检查。
 
 ## 按需深入
 

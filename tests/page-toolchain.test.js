@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { toolchainSources, pageConfig } from "../lib/page-toolchain.js";
+import { draftTarget } from "../lib/page-codegen-check.js";
 
 let project;
 afterEach(() => project && fs.rmSync(project, { recursive: true, force: true }));
@@ -30,6 +31,27 @@ describe("PC 项目的配置入口", () => {
 });
 
 const templateConfig = { eslintConfig: "eslint.config.js", prettierConfig: ".prettierrc", prettierVersion: "3.3.0" };
+
+describe("生成前按源码真实位置匹配工具配置", () => {
+  it.each(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"])("允许 src 下任意源码目录的 .%s 草稿", ext => {
+    project = fs.mkdtempSync(path.join(os.tmpdir(), "kit-source-"));
+    for (const dir of ["views/page", "components/form", "shared", "util"]) {
+      const file = `src/${dir}/example.${ext}`;
+      expect(draftTarget(project, file)).toBe(path.join(project, file));
+    }
+    expect(fs.readdirSync(project)).toEqual([]);
+  });
+
+  it("拒绝未支持类型、非源码路径及跨目录别名", () => {
+    project = fs.mkdtempSync(path.join(os.tmpdir(), "kit-source-"));
+    for (const file of ["scripts/setup.js", "src-old/a.ts", "src/../outside.ts", "src/a.json", "src/a.ts.bak", "../a.js"]) {
+      expect(() => draftTarget(project, file)).toThrow();
+    }
+    fs.mkdirSync(path.join(project, "src/views"), { recursive: true });
+    fs.symlinkSync(path.join(project, "src/views"), path.join(project, "src/alias"), "junction");
+    expect(() => draftTarget(project, "src/alias/data.ts")).toThrow(/实际路径/);
+  });
+});
 
 it("只使用已登记项目自己的页面配置，普通项目不套用默认预设", () => {
   expect(pageConfig({})).toBeNull();

@@ -5,7 +5,7 @@ description: "依据已确认的页面规格与接口契约生成 Vue 3 管理�
 
 # Skill: 页面代码生成（page-codegen）
 
-在已接入 Git Standards 页面规则的可信 PC 项目，生成 `src/views` 下的 Vue、TS 或 TSX 时，先用目标文件的相对路径执行 `npx --no-install wl-page-check <目标路径>`，从标准输入传入草稿。成功后使用标准输出的正文，复核警告。失败则修正草稿或补齐依赖后重试，禁止把输出直接覆盖原文件。保存后运行项目校验。其他项目沿用自身工具链。
+在已接入 Git Standards 页面规则的可信 PC 项目中，页面、组件和公共脚本均按真实目标路径检查。逐个执行 `npx --no-install wl-page-check <相对路径>`，从标准输入传入草稿。通过后复核标准错误中的警告，采用标准输出正文。禁止直接重定向覆盖原文件。遇到错误先修复再复验，保存后照常运行项目校验。其他项目沿用自己的工具链。
 
 基于《页面清单》+ 原型信息，生成符合项目规范的完整 Vue 3 页面代码。
 
@@ -26,18 +26,11 @@ description: "依据已确认的页面规格与接口契约生成 Vue 3 管理�
 - [ ] 读取 .wl-skills/docs/{涉及的jh-*文档}              → 当前页涉及组件的使用规范
 - [ ] 读取 references/component-materialization.md（使用标准业务组件时）→ 按需落盘与契约防护
 - [ ] 读取 references/form-validation-library.md（页面含表单时）→ Element/RuleSpec API 选择
-- [ ] 工具链检测：.prettierrc.js ✓  eslint.config.ts ✓  .husky/ ✓  [全部就绪]
+- [ ] 按 standards/01-toolchain.md 核对实际 ESLint、Prettier 和项目要求的提交钩子。页面和公共脚本分别按原路径检查。
 - [ ] 表单校验库：@robot-admin/form-validate {版本/不适用}
 - [ ] cid 已生成：{value}（{首字母缩写说明}）
 
-**工具链失败时（红叉 + 暂停）**：
-
-```
-❌ 工具链检测失败：未找到 .prettierrc.js / eslint.config.ts / .husky/
-   → 请执行：npx @robot-admin/git-standards init
-   → 或联系 CHENY（工号 409322）解决
-   → ⛔ 代码生成已暂停，修复后重新触发
-```
+工具链检查失败时，指出目标路径、误配或缺少的依赖，并说明重新检查的步骤。禁止覆盖既有配置或越过必检项。
 
 **生成完成摘要（生成结束后输出）**：
 

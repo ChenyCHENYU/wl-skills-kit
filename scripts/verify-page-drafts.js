@@ -37,7 +37,13 @@ async function run(project) {
   await assert.rejects(check(ts, "/* eslint-disable */\nconst unused = 1; export const status = true;"), /no-unused-vars/);
   await assert.rejects(check("src/views/template-check/list/index.vue", "<template><p v-for=\"i in values\">{{i}}</p></template>"), /require-v-for-key/);
   await assert.rejects(check("../data.ts", "x"), /路径越界/);
-  console.log(JSON.stringify({ ...stats, configs: [...stats.configs], rejected: 4 }));
+  const shared = "src/shared/template-check.ts";
+  const safe = "export const echo = (input: string) => input";
+  const prepared = await check(shared, safe);
+  assert.equal((await check(shared, prepared.content)).content, prepared.content);
+  await Promise.all([ts, shared].map(target =>
+    assert.rejects(check(target, "export const echo = (input: string) => eval(input)"), /no-eval/)));
+  console.log(JSON.stringify({ ...stats, shared: 1, configs: [...stats.configs], rejected: 6 }));
 }
 
 run(process.argv[2]).catch(error => { console.error(error.message); process.exitCode = 1; });
